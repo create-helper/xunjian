@@ -155,7 +155,9 @@
   .feecats .zero { color: var(--muted); }
   .feecats .tot { font-weight: 700; }
   /* 各輸入人員：一人一格（名字　筆數　金額），橫向排列 */
-  .staffcats { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); column-gap: 28px; }
+  .staffcats { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+  .staffcats div { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+  .staffcats div.tot { border-color: var(--muted); }
   .staffcats div span:first-child { overflow: hidden; text-overflow: ellipsis; }
   .staffcats .n { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
   .staffcats .amt { min-width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
