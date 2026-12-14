@@ -154,6 +154,11 @@
   .feecats div { display: flex; justify-content: space-between; gap: 6px; white-space: nowrap; }
   .feecats .zero { color: var(--muted); }
   .feecats .tot { font-weight: 700; }
+  .staffwrap { background: var(--bg); border-radius: 10px; padding: 2px 10px; margin-bottom: 10px; max-width: 520px; }
+  .staffstats th, .staffstats td { padding: 6px 4px; }
+  .staffstats th { font-size: 13px; color: var(--muted); font-weight: 600; }
+  .staffstats tr.tot td { font-weight: 700; border-bottom: 0; border-top: 2px solid var(--line); }
+  .staffstats td.pct { color: var(--muted); }
   .bulk { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; background: var(--bg); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; font-size: 14px; }
   .bulk .grp { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
   .bulk input { width: 160px; padding: 6px 10px; font-size: 16px; }
@@ -269,7 +274,7 @@
       <p id="feeTotals" style="margin:0 0 6px;font-size:14px"></p>
       <div class="feecats" id="feeCats"></div>
       <p style="margin:10px 0 4px;font-size:14px"><b>各輸入人員</b>（這一場輸入的筆數與金額）</p>
-      <div class="feecats" id="staffStats"></div>
+      <div class="tablewrap staffwrap"><table class="staffstats"><thead><tr><th>輸入人員</th><th class="num">筆數</th><th class="num">金額</th><th class="num">占比</th></tr></thead><tbody id="staffStats"></tbody></table></div>
       <div class="bulk">
         <span>對勾選的 <b id="selN">0</b> 筆：</span>
         <span class="grp"><select id="bulkFee"><option value="">費用種類</option></select><button class="btn small" id="bulkFeeBtn" type="button">套用</button></span>
@@ -2064,10 +2069,12 @@ function renderStats() {
     return `<div class="${tot ? "tot" : f.amount ? "" : "zero"}"><span>${tot ? "已選費用合計" : esc(f.name)}</span><span>$${money(f.amount)}</span></div>`;
   }).join("");
   const st = staffStats();
+  const sum = st.reduce((a, s) => a + s.amount, 0);
+  const pct = v => sum ? Math.round(v / sum * 1000) / 10 + "%" : "—";
   $("#staffStats").innerHTML = st.length
-    ? st.map(s => `<div><span>${esc(s.name)}（${s.n} 筆）</span><span>$${money(s.amount)}</span></div>`).join("") +
-      `<div class="tot"><span>合計（${rows.length} 筆）</span><span>$${money(st.reduce((a, s) => a + s.amount, 0))}</span></div>`
-    : `<div class="zero"><span>還沒有資料</span><span></span></div>`;
+    ? st.map(s => `<tr><td>${esc(s.name)}</td><td class="num">${s.n}</td><td class="num">$${money(s.amount)}</td><td class="num pct">${pct(s.amount)}</td></tr>`).join("") +
+      `<tr class="tot"><td>合計</td><td class="num">${rows.length}</td><td class="num">$${money(sum)}</td><td class="num pct">${sum ? "100%" : "—"}</td></tr>`
+    : `<tr><td colspan="4" class="muted">還沒有資料</td></tr>`;
 }
 /** 每位輸入人員在這一場輸入的筆數和金額（依每筆的項目金額），筆數多的在前 */
 function staffStats() {
@@ -2092,9 +2099,9 @@ function buildWorkbook() {
   const est = estimate();
   const sum = [[{ v: "統計項目", s: 1 }, { v: "金額", s: 1 }], ...s.fees.map(f => [f.name, f.amount]),
     null, ["預估總額（依項目金額）", est.total], ["尚未選費用種類", est.pendingAmt, est.pending.map(r => r.serial).join("、")]];
-  sum.push(null, [{ v: "輸入人員", s: 1 }, { v: "金額", s: 1 }, { v: "筆數", s: 1 }]);
-  for (const x of staffStats()) sum.push([x.name, x.amount, x.n]);
-  sum.push(["合計", staffStats().reduce((a, x) => a + x.amount, 0), rows.length]);
+  sum.push(null, [{ v: "輸入人員", s: 1 }, { v: "筆數", s: 1 }, { v: "金額", s: 1 }]);
+  for (const x of staffStats()) sum.push([x.name, x.n, x.amount]);
+  sum.push(["合計", rows.length, staffStats().reduce((a, x) => a + x.amount, 0)]);
   sum.push(null);
   sum.push([{ v: "試管顏色", s: 1 }, { v: "流水號", s: 1 }, { v: "數量", s: 1 }, { v: "試管種類", s: 1 }, { v: "已劃掉（已有黃管）", s: 1 }]);
   for (const t of s.tubes) {
