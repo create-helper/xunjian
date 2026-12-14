@@ -268,6 +268,8 @@
       </div>
       <p id="feeTotals" style="margin:0 0 6px;font-size:14px"></p>
       <div class="feecats" id="feeCats"></div>
+      <p style="margin:10px 0 4px;font-size:14px"><b>各輸入人員</b>（這一場輸入的筆數與金額）</p>
+      <div class="feecats" id="staffStats"></div>
       <div class="bulk">
         <span>對勾選的 <b id="selN">0</b> 筆：</span>
         <span class="grp"><select id="bulkFee"><option value="">費用種類</option></select><button class="btn small" id="bulkFeeBtn" type="button">套用</button></span>
@@ -420,7 +422,7 @@
       <p class="muted" style="margin:0 0 6px;font-size:13px">沿用它的套組；名單從空白開始（以前的名單只保存在後台，管理者看得到）。</p>
       <label class="planbtn" style="align-items:center"><input type="radio" name="sSrc" value="new"> <span>不用，建立新方案（空白套組）</span></label>
       <label class="f" for="sNewPlan">場次名稱</label>
-      <input type="text" id="sNewPlan" autocomplete="off">
+      <input type="text" id="sNewPlan" autocomplete="off" placeholder="請輸入公司名稱">
       <div class="actions">
         <button class="btn primary" id="sAddPlan">建立並進入</button>
         <button class="btn" id="sBack">返回（密碼打錯了）</button>
@@ -925,18 +927,33 @@ function makeApi(io) {
   const sessChecks = async (plan, sid, wide) => wide || sid.startsWith("d:")
     ? (await io.listWhere("checks", "plan", plan)).filter(c => rowSess(c) === sid)
     : io.listWhere("checks", "pd", plan + "|" + sid);
+  // 伺服器是舊版（還沒貼新的 Code.gs）時，新的動作會回「不支援的動作」：改用舊的做法
+  const old = e => /不支援的動作/.test(e && e.message || "");
+  const assemble = (r, col) => {
+    const ref = normRef(r && r.json ? JSON.parse(r.json) : JSON.parse(JSON.stringify(SEED_REF)));
+    const byId = new Map(ref.plans.map(p => [p.id, p]));
+    for (const d of col || []) { if (d.deleted) byId.delete(d.id); else byId.set(d.id, d); }
+    ref.plans = [...byId.values()];
+    return normRef(ref);
+  };
   const api = {
     /** 資料庫 = config/reference（單項、套組、費用、試管種類、管理密碼）＋ 每個方案各自一份文件（plans/<id>）。
      *  舊資料放在 reference 裡的方案照樣讀得到；plans 集合裡有的以集合為準（deleted = 已刪除） */
     async getReference() {
       const [r, col] = await Promise.all([io.getRef(), io.list("plans").catch(() => [])]);
-      const ref = normRef(r ? JSON.parse(r.json) : JSON.parse(JSON.stringify(SEED_REF)));
-      const byId = new Map(ref.plans.map(p => [p.id, p]));
-      for (const d of col) { if (d.deleted) byId.delete(d.id); else byId.set(d.id, d); }
-      ref.plans = [...byId.values()];
-      return normRef(ref);
+      return assemble(r, col);
     },
     async getState(since, plan, sid, wide) {
+      // 新版伺服器：資料沒變時只回一個版本號（不傳整場名單）
+      if (io.state && !io.noState && (wide || !sid.startsWith("d:"))) {
+        try {
+          const s = await io.state(plan, sid, !!wide, since || "");
+          if (s.same) return { version: since, changed: false, refVersion: s.refv || "seed" };
+          let pr = s.rows || [], pc = s.checks || [];
+          if (wide) { pr = pr.filter(r => rowSess(r) === sid); pc = pc.filter(c => rowSess(c) === sid); }
+          return { version: s.v || "x" + Date.now() + Math.random(), changed: true, rows: pr, checks: pc, refVersion: s.refv || "seed" };
+        } catch (e) { if (!old(e)) throw e; io.noState = true; }
+      }
       const [pr, pc, rv] = await Promise.all([sessRows(plan, sid, wide), sessChecks(plan, sid, wide), io.getRefV()]);
       const v = JSON.stringify([plan, sid, pr.map(x => [x.id, x.updated]).sort(), pc.map(c => [c.id, !!c.checked, c.count, c.at]).sort()]);
       return { version: v, changed: v !== since, rows: pr, checks: pc, refVersion: rv || "seed" };
@@ -970,25 +987,35 @@ function makeApi(io) {
     },
     /** 寫入一筆（重送同一筆也沒關係）；撞號檢查放到背景進行，存檔不用等它 */
     async putRow(row, wide, explicit) {
-      await io.put("rows", row.id, row);
+      // 新版伺服器在鎖裡決定流水號（不會撞號）：回傳 {serial}；舊版回傳 true，撞號留給背景檢查
+      const res = await io.put("rows", row.id, io.state && !explicit ? Object.assign({}, row, { auto: true }) : row);
+      if (res && typeof res === "object" && res.serial) {
+        const f = Object.assign({}, row, { serial: res.serial });
+        if (Number(res.serial) !== Number(row.serial)) f.movedFrom = row.serial;
+        return Object.assign({}, f, { clash: Promise.resolve(f) });
+      }
       const clash = fixSerialClash(sessRows, io.put, row.plan, row.sid, wide, row, explicit);
       return Object.assign({}, row, { clash });
     },
-    /** 費用分頁一次存多筆：只改費用欄位（以資料庫裡最新的那一筆為準），10 筆一組同時寫入 */
+    /** 費用分頁一次存多筆：只改費用欄位（以資料庫裡最新的那一筆為準），全部一次送出 */
     async saveRows(list, wide) {
       if (!list.length) return [];
-      const all = await sessRows(list[0].plan, list[0].sid, wide), out = [];
+      // 新版伺服器：在伺服器上合併（一次請求）
+      if (io.patchRows && !io.noPatch) {
+        try {
+          const r = await io.patchRows(list.map(d => ({ id: d.id, subsidy: d.subsidy, fee_type: d.fee_type, amount_override: d.amount_override })));
+          return r.saved;
+        } catch (e) { if (!old(e)) throw e; io.noPatch = true; }
+      }
+      const all = await sessRows(list[0].plan, list[0].sid, wide);
       const rowsFor = list.map(d => {
         const fresh = all.find(r => r.id === d.id);
         const dd = fresh ? Object.assign({}, d, { items: fresh.items, serial: fresh.serial, staff: fresh.staff }) : d;
         return Object.assign(applySave(all, dd), { sid: d.sid, day: (fresh && fresh.day) || dayOf(Date.now()), pd: d.plan + "|" + d.sid });
       });
-      for (let i = 0; i < rowsFor.length; i += 10) {
-        const chunk = rowsFor.slice(i, i + 10);
-        await Promise.all(chunk.map(row => io.put("rows", row.id, row)));
-        out.push(...chunk);
-      }
-      return out;
+      // 同時送出：Google 版會合併成一次請求
+      await Promise.all(rowsFor.map(row => io.put("rows", row.id, row)));
+      return rowsFor;
     },
     async deleteRow(id) { await io.del("rows", id); return true; },
     async setCheck(plan, sid, serial, color, count, by) {
@@ -998,16 +1025,21 @@ function makeApi(io) {
     },
     /** 備份並清空一個方案某一場（sid 為 null = 全部場次）的名單與試管核對；其他方案不動。只在按「清空」或刪除方案時使用 */
     async clearPlan(plan, planName, sid) {
-      // 指定場次時只讀這一場（一般人只有這一場的權限）
-      const pr = sid ? await sessRows(plan, sid, false) : await planRowsAll(plan);
-      const pc = sid ? await sessChecks(plan, sid, false) : await io.listWhere("checks", "plan", plan);
+      const bname = "備份_" + planName + "_" + new Date().toLocaleString("sv").replace(/[-: ]/g, "").slice(0, 12);
+      // 新版伺服器：備份＋清空在伺服器上一次做完（一次請求）
+      if (io.clearRows && !io.noClear && !(sid && sid.startsWith("d:"))) {
+        try { return await io.clearRows(plan, sid || "", bname, planName); }
+        catch (e) { if (!old(e)) throw e; io.noClear = true; }
+      }
+      // 指定場次時只讀這一場（一般人只有這一場的權限）；名單和試管核對同時讀
+      const [pr, pc] = await Promise.all([sid ? sessRows(plan, sid, false) : planRowsAll(plan),
+        sid ? sessChecks(plan, sid, false) : io.listWhere("checks", "plan", plan)]);
       let name = null;
       if (pr.length) {
-        name = "備份_" + planName + "_" + new Date().toLocaleString("sv").replace(/[-: ]/g, "").slice(0, 12);
+        name = bname;
         await io.put("backups", "b" + uid(), { name, plan, planName, sid: sid || "全部", json: JSON.stringify(pr), at: Date.now() });
       }
-      for (const r of pr) await io.del("rows", r.id);
-      for (const c of pc) await io.del("checks", c.id);
+      await Promise.all([...pr.map(r => io.del("rows", r.id)), ...pc.map(c => io.del("checks", c.id))]);
       return name;
     },
     /** 存資料庫的某幾個部分（items / packages / fees / plans / tubeTypes） */
@@ -1015,6 +1047,11 @@ function makeApi(io) {
      *  開新場次時，如果別人剛好已經用同一組密碼開了同一個方案的場次，就沿用那一場。存完再讀一次確認 */
     async saveSetup(setup, planOps) {
       planOps = planOps || { upsert: [], remove: [] };
+      // 新版伺服器：在伺服器上合併、檢查、寫入，一次請求完成，回傳存完的資料庫
+      if (io.patchRef && !io.noPatchRef) {
+        try { const r = await io.patchRef(setup, planOps); return assemble(r.ref, r.plans); }
+        catch (e) { if (!old(e)) throw e; io.noPatchRef = true; }
+      }
       const keys = Object.keys(setup), clean = p0 => { const p = Object.assign({}, p0); delete p.__start; return p; };
       const sameStart = (x, p) => x && !x.deleted && x.passHash === p.passHash && x.passDay === p.passDay && !!x.sid;
       for (let i = 0; i < 4; i++) {
@@ -1111,6 +1148,10 @@ function gasIo() {
     setStaffCode: cred => call("setStaffCode", cred),
     findPlan: pass => call("findPlan", pass),
     startPlan: (pass, plan) => call("startPlan", pass, plan),
+    state: (plan, sid, wide, since) => call("state", plan, sid, wide, since),
+    patchRef: (setup, ops) => call("patchRef", setup, ops),
+    patchRows: list => call("patchRows", list),
+    clearRows: (plan, sid, name, planName) => call("clearRows", plan, sid, name, planName),
   };
 }
 /** 網頁放在 GitHub 等其他網址時：用一般網路請求連到 Google 試算表（不帶登入資料，多個 Google 帳號也不受影響） */
@@ -1146,6 +1187,10 @@ function remoteIo(url) {
     setStaffCode: cred => call("setStaffCode", cred),
     findPlan: pass => call("findPlan", pass),
     startPlan: (pass, plan) => call("startPlan", pass, plan),
+    state: (plan, sid, wide, since) => call("state", plan, sid, wide, since),
+    patchRef: (setup, ops) => call("patchRef", setup, ops),
+    patchRows: list => call("patchRows", list),
+    clearRows: (plan, sid, name, planName) => call("clearRows", plan, sid, name, planName),
   };
 }
 /** Google 版每次請求都附上這台裝置知道的密碼雜湊，伺服器據此決定能讀寫哪些資料 */
@@ -1205,11 +1250,14 @@ const shortDay = d => d.split("-").slice(1).join("/");
 function rebuild() { engine = Engine.create(reference, currentPlan); keywords = engine.keywords(); }
 
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600); }
-function dialog(msg, { input = null, ok = "確定", cancel = "取消", danger = false } = {}) {
+function dialog(msg, { input = null, ok = "確定", cancel = "取消", danger = false, secret = false } = {}) {
   return new Promise(res => {
     $("#mMsg").textContent = msg;
     const inp = $("#mInput");
     inp.classList.toggle("hidden", input === null); inp.value = input ?? "";
+    // 密碼、通行碼：輸入時顯示成圓點，旁人看不到；也能讓手機或密碼管理工具自動填入
+    inp.type = secret ? "password" : "text";
+    inp.autocomplete = secret === "new" ? "new-password" : secret ? "current-password" : "off";
     $("#mOk").textContent = ok; $("#mOk").classList.toggle("danger", danger);
     $("#mCancel").textContent = cancel || ""; $("#mCancel").classList.toggle("hidden", !cancel);
     $("#modal").classList.remove("hidden");
@@ -1369,15 +1417,15 @@ $("#sOk").onclick = async () => {
 $("#sPass").addEventListener("keydown", e => { if (e.key === "Enter") $("#sOk").click(); });
 function fillNewName() {
   const useOld = document.querySelector('input[name=sSrc]:checked').value === "old", src = planById($("#sNewSrc").value);
-  const d = new Date();
-  $("#sNewPlan").value = useOld && src ? src.name : `${d.getMonth() + 1}/${d.getDate()} ${$("#sStaff").value.trim()}的場次`;
+  // 新方案不預填，輸入框裡用灰字提醒輸入公司名稱；沿用過往方案時帶入它的名稱
+  $("#sNewPlan").value = useOld && src ? src.name : "";
 }
 $("#sNewSrc").addEventListener("change", () => { document.querySelector('input[name=sSrc][value=old]').checked = true; fillNewName(); });
 document.querySelectorAll('input[name=sSrc]').forEach(r => r.addEventListener("change", fillNewName));
 $("#sBack").onclick = () => { pendingPass = ""; $("#sPass").value = ""; showStep(1); $("#sPass").focus(); };
 $("#sAddPlan").onclick = async () => {
   const name = $("#sNewPlan").value.trim();
-  if (!name) { $("#sNewPlan").focus(); toast("請輸入場次名稱"); return; }
+  if (!name) { $("#sNewPlan").focus(); toast("請輸入公司名稱"); return; }
   const useOld = document.querySelector('input[name=sSrc]:checked').value === "old";
   const src = useOld ? planById($("#sNewSrc").value) : null;
   if (useOld && !src) { toast("請選擇過往方案，或改選建立新方案"); return; }
@@ -1474,7 +1522,7 @@ async function adminLogin() {
     else await alertBox("管理密碼還沒有設定，請聯絡擁有者設定。");
     return isAdmin();
   }
-  const pass = await dialog("請輸入管理密碼", { input: "" });
+  const pass = await dialog("請輸入管理密碼", { input: "", secret: true });
   if (pass === null) return false;
   const ah = await passHash("admin", pass);
   if (ah !== reference.adminHash) {
@@ -1490,10 +1538,10 @@ function adminLogout() { store.set("admin", "null"); if (viewSid) { viewSid = ""
 /** 只有擁有者能設定、變更或重設（忘記密碼）管理密碼 */
 async function setAdminPass(forgot) {
   if (!ownerFlag) { alertBox("只有擁有者可以設定管理密碼。"); return; }
-  const p1 = await dialog(forgot ? "重設管理密碼：輸入新的管理密碼（至少 6 個字）" : reference.adminHash ? "新的管理密碼（至少 6 個字）" : "設定管理密碼（至少 6 個字）。\n知道這組密碼的人可以進入所有場次、重設場次密碼、刪除場次。", { input: "" });
+  const p1 = await dialog(forgot ? "重設管理密碼：輸入新的管理密碼（至少 6 個字）" : reference.adminHash ? "新的管理密碼（至少 6 個字）" : "設定管理密碼（至少 6 個字）。\n知道這組密碼的人可以進入所有場次、重設場次密碼、刪除場次。", { input: "", secret: "new" });
   if (p1 === null) return;
   if (p1.trim().length < 6) { alertBox("管理密碼至少 6 個字"); return; }
-  const p2 = await dialog("請再輸入一次管理密碼", { input: "" });
+  const p2 = await dialog("請再輸入一次管理密碼", { input: "", secret: "new" });
   if (p2 === null) return;
   if (p1.trim() !== p2.trim()) { alertBox("兩次輸入的密碼不一樣，請重新設定。"); return; }
   const hint = await dialog("密碼提示（選填）：寫一句只有你看得懂的提示，忘記密碼時只有擁有者看得到。\n請不要直接寫密碼。", { input: reference.adminHint || "" });
@@ -1520,7 +1568,7 @@ function renderAdmin() {
 async function resetPlanPass(id) {
   const p = planById(id); if (!p) return;
   if (!canAccess(id)) { alertBox("要先進入這個方案（或用管理者登入）才能設定密碼"); return; }
-  const pass = await dialog(`設定「${p.name}」今日的場次密碼（至少 4 個字）\n設定後，今天同一場的人用這組密碼進入；舊密碼就不能再用。`, { input: "" });
+  const pass = await dialog(`設定「${p.name}」今日的場次密碼（至少 4 個字）\n設定後，今天同一場的人用這組密碼進入；舊密碼就不能再用。`, { input: "", secret: "new" });
   if (pass === null) return;
   if (pass.trim().length < 4) { alertBox("場次密碼至少 4 個字"); return; }
   if (await passInUse(pass, id)) { alertBox("今天已經有其他場次用這組密碼，請換一組"); return; }
@@ -2015,6 +2063,20 @@ function renderStats() {
     const tot = f.name === "總額";
     return `<div class="${tot ? "tot" : f.amount ? "" : "zero"}"><span>${tot ? "已選費用合計" : esc(f.name)}</span><span>$${money(f.amount)}</span></div>`;
   }).join("");
+  const st = staffStats();
+  $("#staffStats").innerHTML = st.length
+    ? st.map(s => `<div><span>${esc(s.name)}（${s.n} 筆）</span><span>$${money(s.amount)}</span></div>`).join("") +
+      `<div class="tot"><span>合計（${rows.length} 筆）</span><span>$${money(st.reduce((a, s) => a + s.amount, 0))}</span></div>`
+    : `<div class="zero"><span>還沒有資料</span><span></span></div>`;
+}
+/** 每位輸入人員在這一場輸入的筆數和金額（依每筆的項目金額），筆數多的在前 */
+function staffStats() {
+  const m = new Map();
+  for (const r of rows) {
+    const k = (r.staff || "").trim() || "（未填名字）", e = m.get(k) || { name: k, n: 0, amount: 0 };
+    e.n++; e.amount += Number(r.amount) || 0; m.set(k, e);
+  }
+  return [...m.values()].sort((a, b) => b.n - a.n || b.amount - a.amount || a.name.localeCompare(b.name));
 }
 
 // ---------- 匯出 Excel
@@ -2030,6 +2092,9 @@ function buildWorkbook() {
   const est = estimate();
   const sum = [[{ v: "統計項目", s: 1 }, { v: "金額", s: 1 }], ...s.fees.map(f => [f.name, f.amount]),
     null, ["預估總額（依項目金額）", est.total], ["尚未選費用種類", est.pendingAmt, est.pending.map(r => r.serial).join("、")]];
+  sum.push(null, [{ v: "輸入人員", s: 1 }, { v: "金額", s: 1 }, { v: "筆數", s: 1 }]);
+  for (const x of staffStats()) sum.push([x.name, x.amount, x.n]);
+  sum.push(["合計", staffStats().reduce((a, x) => a + x.amount, 0), rows.length]);
   sum.push(null);
   sum.push([{ v: "試管顏色", s: 1 }, { v: "流水號", s: 1 }, { v: "數量", s: 1 }, { v: "試管種類", s: 1 }, { v: "已劃掉（已有黃管）", s: 1 }]);
   for (const t of s.tubes) {
@@ -2197,7 +2262,7 @@ async function renamePlan(id) {
 $("#planRenameBtn").onclick = () => renamePlan(viewPlan);
 $("#renamePlanBtn").onclick = () => { if (!currentPlan) { openStart(true); return; } renamePlan(currentPlan); };
 async function askNewPlanPass(id) {
-  const pass = await dialog("設定這個方案的場次密碼（至少 4 個字），之後告訴同一場的人", { input: "" });
+  const pass = await dialog("設定這個方案的場次密碼（至少 4 個字），之後告訴同一場的人", { input: "", secret: "new" });
   if (pass === null) return null;
   if (pass.trim().length < 4) { await alertBox("場次密碼至少 4 個字"); return null; }
   if (await passInUse(pass)) { await alertBox("這組密碼已經有其他場次在用，請換一組"); return null; }
@@ -2486,10 +2551,17 @@ $("#feeSaveBtn").onclick = async () => {
   if (!list.length) return;
   $("#feeSaveBtn").disabled = true; $("#feeSaveBtn").textContent = "儲存中…";
   try {
-    await Backend.call("saveRows", list, isAdmin());
+    const saved = await Backend.call("saveRows", list, isAdmin());
     feeDirty.clear();
-    toast(`已儲存 ${list.length} 筆費用變更`);
-    await poll(true);
+    // 存好的直接放進畫面，不用等下一次同步
+    if (Array.isArray(saved) && saved.length) {
+      const m = new Map(saved.map(r => [r.id, r]));
+      rawRows = rawRows.map(r => m.get(r.id) || r);
+      recompute(); renderData();
+    }
+    const miss = list.length - (Array.isArray(saved) ? saved.length : list.length);
+    toast(`已儲存 ${list.length - miss} 筆費用變更` + (miss > 0 ? `（${miss} 筆已被別人刪除）` : ""));
+    poll(true);
   } catch (e) { alertBox("儲存失敗：" + e.message); }
   renderFee(true);
 };
@@ -2531,7 +2603,7 @@ async function staffGate() {
     if (who.staff) return true;
     if (who.noCode) { await alertBox("擁有者還沒有設定員工通行碼，暫時不能使用。"); return false; }
     const had = !!store.get("staffc", "");
-    const code = await dialog((had ? "員工通行碼已經更換，" : "") + "請輸入員工通行碼（第一次在這台裝置使用時輸入一次）", { input: "" });
+    const code = await dialog((had ? "員工通行碼已經更換，" : "") + "請輸入員工通行碼（第一次在這台裝置使用時輸入一次）", { input: "", secret: true });
     if (code === null || !code.trim()) continue;
     store.set("staffc", await rawHash("staff", code));
     const ok = await gas.whoami().then(w => w.staff, () => false);
@@ -2542,10 +2614,10 @@ async function staffGate() {
 }
 /** 管理者更換員工通行碼（舊通行碼立刻失效，每台裝置要重新輸入） */
 async function changeStaffCode() {
-  const c1 = await dialog("新的員工通行碼（至少 4 個字）\n換了之後，每台裝置要重新輸入一次。", { input: "" });
+  const c1 = await dialog("新的員工通行碼（至少 4 個字）\n換了之後，每台裝置要重新輸入一次。", { input: "", secret: "new" });
   if (c1 === null) return;
   if (c1.trim().length < 4) { alertBox("員工通行碼至少 4 個字"); return; }
-  const c2 = await dialog("請再輸入一次新的員工通行碼", { input: "" });
+  const c2 = await dialog("請再輸入一次新的員工通行碼", { input: "", secret: "new" });
   if (c2 === null) return;
   if (c1.trim() !== c2.trim()) { alertBox("兩次輸入的不一樣，請重新設定。"); return; }
   try { const c = await rawHash("staff", c1); await gas.setStaffCode(c); store.set("staffc", c); toast("員工通行碼已更換"); }
