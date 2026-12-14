@@ -241,7 +241,9 @@
       <p class="muted" style="margin:8px 0 0;font-size:13px">費用種類、補助和金額請到「費用」分頁填寫。</p>
     </div>
     <div class="card">
-      <h2>最近輸入</h2>
+      <div class="formhead"><h2>最近輸入</h2>
+        <span class="chips" id="recentSeg" style="margin:0"><button class="chip" type="button" data-rv="me">我輸入的</button><button class="chip" type="button" data-rv="all">全部人</button></span></div>
+      <p class="muted hidden" id="recentNote" style="margin:0 0 6px;font-size:13px"></p>
       <div class="tablewrap"><table><tbody id="recent"></tbody></table></div>
     </div>
   </section>
@@ -1768,7 +1770,14 @@ const nextSerial = () => Math.max(0, ...rows.map(r => r.serial)) + 1;
 function serialHint() {
   const v = $("#fSerial").value, hint = $("#serialHint");
   if (!editing) $("#fSerial").placeholder = String(nextSerial());
-  if (!v) { hint.innerHTML = editing ? "" : `流水號留空 = 自動 ${nextSerial()}`; return; }
+  if (!v) {
+    // 多人同時輸入時，最新的號碼常常是別人的：另外提示自己上一筆是幾號，點一下可以接著改
+    const last = editing ? null : myRows()[0];
+    hint.innerHTML = editing ? "" : `流水號留空 = 自動 ${nextSerial()}` +
+      (last ? `｜<button class="link" type="button" id="goMine">你上一筆：${last.serial} 號</button>` : "");
+    if (last) $("#goMine").onclick = () => editRow(last.id);
+    return;
+  }
   const n = Number(v);
   const hit = rows.find(r => r.serial === n && r.id !== editing);
   if (hit) {
@@ -1964,13 +1973,27 @@ function renderLists() {
         <td class="c-d ${err ? "err" : ""}">${esc(err)}</td><td class="c-e">${esc(feeText(row))}</td><td class="c-f mono">${esc(row.fee_order)}</td></tr>`;
     }).join("");
   $("#listBody").innerHTML = html || `<tr><td colspan="7" class="muted" style="padding:12px">沒有符合的資料</td></tr>`;
-  $("#recent").innerHTML = rows.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 6).map(r => {
-    const err = errText(r);
-    return `<tr data-id="${esc(r.id)}" class="${r.id === editing ? "editing" : ""}"><td><b>${r.serial}</b></td><td>${esc(r.items)}</td><td class="mono hide-m">${esc(r.codes)}</td><td>${esc(feeText(r))}</td><td>${err ? `<span class="warn">${esc(err)}</span>` : ""}</td></tr>`;
-  }).join("") || `<tr><td class="muted">還沒有資料</td></tr>`;
+  renderRecent();
   const nErr = rows.filter(r => errText(r)).length;
   $("#count").innerHTML = `<span class="cnt">${rows.length}</span>${nErr ? `<span class="badge" title="${nErr} 筆待確認">⚠${nErr}</span>` : ""}`;
 }
+/** 這台裝置的輸入人員輸入的資料，最近改過的在前 */
+const myRows = () => { const me = staff().trim(); return me ? rows.filter(r => (r.staff || "").trim() === me).sort((a, b) => (b.updated || 0) - (a.updated || 0)) : []; };
+const hhmm = t => { if (!t) return ""; const d = new Date(t); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+/** 最近輸入：預設只看自己輸入的（多人同時輸入時才找得到自己做到哪裡），可以切換成全部人 */
+function renderRecent() {
+  const me = staff().trim(), view = me && store.get("recentView", "me") === "me" ? "me" : "all";
+  document.querySelectorAll("#recentSeg [data-rv]").forEach(b => b.classList.toggle("sel", b.dataset.rv === view));
+  const list = view === "me" ? myRows().slice(0, 10) : rows.slice().sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 6);
+  const note = $("#recentNote");
+  note.classList.toggle("hidden", !(view === "me" || !me));
+  note.textContent = !me ? "先設定「輸入人員」才能只看自己輸入的資料。" : `${me} 輸入的 ${myRows().length} 筆，最近改過的在前；點一筆可以接著修改。`;
+  $("#recent").innerHTML = list.map(r => {
+    const err = errText(r), other = view === "all" && (r.staff || "").trim() !== me;
+    return `<tr data-id="${esc(r.id)}" class="${r.id === editing ? "editing" : ""}"><td><b>${r.serial}</b></td><td>${esc(r.items)}</td><td class="mono hide-m">${esc(r.codes)}</td><td>${esc(feeText(r))}</td><td>${err ? `<span class="warn">${esc(err)}</span>` : ""}</td><td class="muted" style="white-space:nowrap;font-size:13px">${other ? esc(r.staff || "") + " " : ""}${hhmm(r.updated)}</td></tr>`;
+  }).join("") || `<tr><td class="muted">${view === "me" ? "你在這一場還沒有輸入資料" : "還沒有資料"}</td></tr>`;
+}
+document.querySelectorAll("#recentSeg [data-rv]").forEach(b => b.onclick = () => { store.set("recentView", b.dataset.rv); renderRecent(); });
 $("#search").addEventListener("input", renderLists);
 $("#onlyErr").addEventListener("change", renderLists);
 
