@@ -156,6 +156,11 @@
   .feecats .tot { font-weight: 700; }
   /* 各輸入人員：一人一格（名字　筆數　金額），橫向排列 */
   /* 費用小計、各輸入人員：每一項一個白底細框的小格子 */
+  .pubtgl { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 14px; cursor: pointer; }
+  .pubtgl input { width: 18px; height: 18px; margin: 0; flex: none; }
+  #pubBox { gap: 6px; }
+  #pubBox:not(.hidden) { display: flex; }
+  #pubBox > div { flex: 1 1 0; min-width: 0; }
   .boxcats { gap: 6px; }
   .boxcats div { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   .boxcats div.tot { border-color: var(--muted); }
@@ -220,12 +225,14 @@
           <label class="f" for="fSerial">流水號</label>
           <input type="number" id="fSerial" inputmode="numeric" min="1" enterkeyhint="next">
         </div>
-        <div class="grow">
+        <div class="grow hidden" id="pubBox"></div>
+        <div class="grow" id="itemsBox">
           <label class="f" for="fItems">項目（空白、逗號、＋ 分隔）</label>
           <input type="text" id="fItems" autocomplete="off" enterkeyhint="done" placeholder="例：全 女癌 A1C">
         </div>
         <button class="btn primary" id="saveBtn" style="flex:none;padding:8px 14px">儲存</button>
       </div>
+      <label class="pubtgl"><input type="checkbox" id="fPub"> 只有公費（沒有自費項目）</label>
       <div class="itemerr hidden" id="itemErr" role="alert"></div>
       <div class="chips" id="suggest"></div>
       <dl class="preview">
@@ -238,7 +245,7 @@
         <button class="btn" id="cancelBtn">取消</button>
         <button class="btn danger" id="deleteBtn">刪除這筆</button>
       </div>
-      <p class="muted" style="margin:8px 0 0;font-size:13px">費用種類、補助和金額請到「費用」分頁填寫。</p>
+      <p class="muted" style="margin:8px 0 0;font-size:13px">有項目的客人，費用種類、補助和金額請到「費用」分頁填寫。</p>
     </div>
     <div class="card">
       <div class="formhead"><h2>最近輸入</h2>
@@ -285,7 +292,7 @@
       <div class="bulk">
         <span>對勾選的 <b id="selN">0</b> 筆：</span>
         <span class="grp"><select id="bulkFee"><option value="">費用種類</option></select><button class="btn small" id="bulkFeeBtn" type="button">套用</button></span>
-        <span class="grp"><input type="text" id="bulkSub" placeholder="補助，例：公卡3000"><button class="btn small" id="bulkSubBtn" type="button">套用</button><button class="btn small" id="bulkSubClear" type="button">清空</button></span>
+        <span class="grp"><input type="text" id="bulkSub" placeholder="例：自費1000、公卡3000"><button class="btn small" id="bulkSubBtn" type="button">套用</button><button class="btn small" id="bulkSubClear" type="button">清空</button></span>
       </div>
       <div class="xlwrap">
         <table class="xl feet">
@@ -297,7 +304,7 @@
         <button class="btn primary" id="feeSaveBtn" disabled>儲存變更</button>
         <button class="btn" id="feeUndoBtn" disabled>放棄變更</button>
       </div>
-      <p class="muted" style="margin-bottom:0">可直接在表格改金額、補助、費用種類，或勾選多筆後一次套用。改過的格子標綠色，按「儲存變更」才會存檔。金額留空 = 自動計算。</p>
+      <p class="muted" style="margin-bottom:0">可直接在表格改金額、補助、費用種類，或勾選多筆後一次套用。改過的格子標綠色，按「儲存變更」才會存檔。金額留空 = 自動計算。<br><b>公司補助（從自費扣掉）：</b>「補助/公費」填自費1000，「費用種類」選自卡或自現，會自動算出剩下要收的金額。<br><b>公費（另外加，不影響自費）：</b>「補助/公費」填公卡3000。兩種都有用逗號隔開：自費1000,公卡3000。<br><b>沒有項目、只有公費：</b>到「輸入」分頁勾選「只有公費」直接填金額。<br><b>有項目，但全部公費：</b>「補助/公費」填種類和金額（例：公卡3000），「費用種類」選「無自費」，「金額」留空。</p>
     </div>
   </section>
 
@@ -660,6 +667,14 @@ const Engine = (() => {
       if (!name || amount <= 0) return null;
       return [name, amount];
     }
+    /** 費用種類選「無自費」：項目金額不算自費，只收「補助／公費」欄的金額 */
+    const NO_SELF = "無自費", isNoSelf = type => String(type || "").trim() === NO_SELF;
+    function publicOnly(subsidy, override) {
+      if (!String(subsidy || "").trim() || Number(override || 0) > 0)
+        return ["", `已選「${NO_SELF}」：公費金額請填在「補助／公費」欄（例：公卡3000），「金額」欄留空`];
+      return feeOrder("", 0, subsidy);
+    }
+    const orderTotal = order => String(order || "").split(",").reduce((s, p) => s + (p.includes("*") ? parseFloat(p.slice(p.indexOf("*") + 1)) || 0 : 0), 0);
     function feeOrder(type, amount, subsidy) {
       type = String(type || "").trim(); subsidy = String(subsidy || "").trim(); amount = Number(amount || 0);
       if (type && amount === 0 && !subsidy) return ["", `費用種類【${type}】已有輸入，但金額空白`];
@@ -668,7 +683,12 @@ const Engine = (() => {
       const result = []; let selfSub = 0, hasSelf = false;
       for (const part of splitList(subsidy)) {
         const p = parseFeeText(part);
-        if (!p) continue;
+        if (!p) {
+          // 只打數字、或只打種類沒有金額：以前會默默略過，金額就少算了
+          if (/^[\d.]+$/.test(toHalf(part).trim())) return ["", `補助／公費【${part}】請寫成「種類＋金額」，例：公卡3000（金額不要加逗號）`];
+          if (feeCode(part)) return ["", `補助／公費【${part}】沒有金額，例：${part}3000`];
+          continue;
+        }
         const [name, amt] = p;
         const code = feeCode(name);
         if (!code) return ["", `補助項目【${name}】查無醫令。`];
@@ -679,6 +699,7 @@ const Engine = (() => {
       if (selfSub > amount) return ["", `補助 ${fmt(selfSub)} 元超過自費 ${fmt(amount)} 元。`];
       if (amount - selfSub > 0) {
         const code = feeCode(type);
+        if (!type) return ["", `還有自費 ${fmt(amount - selfSub)} 元沒選費用種類；如果只有公費，費用種類請選「${NO_SELF}」`];
         if (!code) return ["", `費用種類【${type}】查無醫令。`];
         result.push(code + "*" + fmt(amount - selfSub));
       }
@@ -700,8 +721,10 @@ const Engine = (() => {
       let r = rowMemo.get(key);
       if (!r) {
         const conv = convertItems(itemsText);
-        const amount = override === null || override === undefined || override === "" ? conv.amount : Number(override);
-        const [fee, feeErr] = feeOrder(type, amount, subsidy);
+        const noSelf = isNoSelf(type);
+        let amount = override === null || override === undefined || override === "" ? conv.amount : Number(override);
+        const [fee, feeErr] = noSelf ? publicOnly(subsidy, override) : feeOrder(type, amount, subsidy);
+        if (noSelf) amount = orderTotal(fee);   // 統計用實際收的公費金額
         r = { codes: conv.codes, error: conv.error, amount, auto_amount: conv.amount, fee_order: fee, fee_error: feeErr, fee_label: feeLabel(fee) };
         rowMemo.set(key, r);
       }
@@ -778,7 +801,7 @@ const Engine = (() => {
       }
       return { codes: dedupe(codes.join(",")), errs, warns, sum: sumOk ? sum : null };
     }
-    return { computeRow, feeOrder, feeLabel, summary, keywords, fees, packages, convertItems, checkPackage };
+    return { NO_SELF, isNoSelf, computeRow, feeOrder, feeLabel, summary, keywords, fees, packages, convertItems, checkPackage };
   }
   return { create, effectivePackages, normalizeInput, nt, splitList, toPrice };
 })();
@@ -1781,23 +1804,61 @@ function serialHint() {
   const n = Number(v);
   const hit = rows.find(r => r.serial === n && r.id !== editing);
   if (hit) {
-    hint.innerHTML = `<span class="warn">${n} 已有資料（${esc(hit.items || "無項目")}）</span><button class="link" type="button" id="goEdit">改成修改這筆</button>`;
+    hint.innerHTML = `<span class="warn">${n} 已有資料（${esc(hit.items || "只有公費")}）</span><button class="link" type="button" id="goEdit">改成修改這筆</button>`;
     $("#goEdit").onclick = () => editRow(hit.id);
   } else hint.innerHTML = editing ? "" : `<span style="color:var(--ok)">✓ ${n} 可以使用</span>`;
 }
+// 只有公費的客人：沒有項目，直接填公費金額（存成 補助／公費 ＋ 費用種類「無自費」）
+let pubOrig = null;   // 修改時原本的公費內容；金額沒動就照原樣存回去
+const isPub = () => $("#fPub").checked;
+const pubFees = () => { const f = engine.fees.filter(x => String(x.category || "").includes("公") || String(x.name || "").includes("公")); return f.length ? f : engine.fees; };
+const pubInputs = () => [...document.querySelectorAll("#pubBox input")];
+const pubText = () => pubInputs().filter(i => Number(i.value) > 0).map(i => i.dataset.fee + Number(i.value)).join(",");
+function setPub(on, subsidy) {
+  $("#fPub").checked = on;
+  $("#pubBox").classList.toggle("hidden", !on); $("#itemsBox").classList.toggle("hidden", on);
+  pubOrig = null;
+  if (!on) { $("#pubBox").innerHTML = ""; return; }
+  const sums = new Map();
+  for (const p of engine.feeLabel(engine.feeOrder("", 0, subsidy || "")[0]).split("、")) {
+    const f = pubFees().find(x => p.startsWith(x.name)), n = f ? Number(p.slice(f.name.length)) : 0;
+    if (n > 0) sums.set(f.name, (sums.get(f.name) || 0) + n);
+  }
+  $("#pubBox").innerHTML = pubFees().map((f, i) => `<div><label class="f" for="pub${i}">${esc(f.name)}</label><input type="number" id="pub${i}" data-fee="${esc(f.name)}" min="0" inputmode="numeric" enterkeyhint="done" autocomplete="off" placeholder="金額" value="${sums.get(f.name) || ""}"></div>`).join("");
+  if (subsidy) pubOrig = { text: pubText(), subsidy };
+}
+$("#fPub").addEventListener("change", e => {
+  if (e.target.checked && $("#fItems").value.trim()) {
+    e.target.checked = false;
+    alertBox("這一筆已經有輸入項目。\n\n沒有項目的客人：請先把項目清空，再勾選「只有公費」。\n有項目、但全部公費：請照常儲存，再到「費用」分頁填公費，費用種類選「無自費」。");
+    return;
+  }
+  const old = editing ? rows.find(x => x.id === editing) : null;
+  setPub(e.target.checked, old ? old.subsidy : "");
+  preview();
+  (isPub() ? pubInputs()[0] : $("#fItems"))?.focus();
+});
+$("#pubBox").addEventListener("input", () => preview());
+$("#pubBox").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#saveBtn").click(); } });
 function formData() {
   const old = editing ? rows.find(x => x.id === editing) : null;
+  if (isPub()) {
+    const text = pubText();
+    return { id: editing, plan: currentPlan, sid: curSid(), serial: $("#fSerial").value, items: "",
+      subsidy: pubOrig && pubOrig.text === text ? pubOrig.subsidy : text, fee_type: engine.NO_SELF, amount_override: null, staff: staff() };
+  }
   // 費用欄位改在「費用」分頁填寫；修改時保留原本的費用資料
   return { id: editing, plan: currentPlan, sid: curSid(), serial: $("#fSerial").value, items: $("#fItems").value.trim(),
-    subsidy: old ? old.subsidy || "" : "", fee_type: old ? old.fee_type || "" : "",
+    subsidy: old ? old.subsidy || "" : "", // 原本只有公費、後來加了項目：改回一般客人，自費要重新選費用種類
+    fee_type: old && !(!old.items && engine.isNoSelf(old.fee_type)) ? old.fee_type || "" : "",
     amount_override: old && old.manual_amount ? old.amount_override : null, staff: staff() };
 }
 function preview() {
-  const d = formData();
-  const r = d.items ? engine.computeRow(d.items, d.subsidy, d.fee_type, d.amount_override) : null;
+  const d = formData(), pub = isPub() && !!d.subsidy;
+  const r = d.items || pub ? engine.computeRow(d.items, d.subsidy, d.fee_type, d.amount_override) : null;
   $("#pCodes").textContent = r ? (r.codes || "—") : "—";
   $("#pAmount").textContent = r ? "$" + money(r.amount) + (d.amount_override != null ? "（手動金額）" : "") : "—";
-  const fee = r && editing ? (r.fee_label || "") : "";
+  const fee = r && (editing || pub) ? (r.fee_label || "") : "";
   $("#pFee").textContent = fee;
   document.querySelectorAll(".pFeeRow").forEach(e => e.classList.toggle("hidden", !fee));
   const err = r ? [r.error, editing && r.fee_error !== FEE_PENDING ? r.fee_error : ""].filter(Boolean).join("\n") : "";
@@ -1809,7 +1870,7 @@ function preview() {
 let returnTab = null, returnRow = null;   // 從名單點進來修改時，存完回到名單
 function resetForm(serial) {
   editing = null; alertedMissing = new Set();
-  $("#fItems").value = ""; $("#fSerial").value = serial || "";
+  $("#fItems").value = ""; $("#fSerial").value = serial || ""; setPub(false);
   $("#formTitle").textContent = "新增一筆"; $("#saveBtn").textContent = "儲存";
   $("#editActions").classList.toggle("hidden", !serial); $("#deleteBtn").classList.add("hidden");
   preview(); suggest(); renderLists(); serialHint();
@@ -1818,7 +1879,7 @@ function editRow(id) {
   const r = rows.find(x => x.id === id); if (!r) return;
   returnTab = curTab !== "input" ? curTab : null; returnRow = id;
   editing = id; alertedMissing = new Set();
-  $("#fItems").value = r.items; $("#fSerial").value = r.serial;
+  $("#fItems").value = r.items; $("#fSerial").value = r.serial; setPub(!r.items, r.subsidy);
   $("#formTitle").textContent = `修改 ${r.serial} 號`; $("#saveBtn").textContent = "更新";
   $("#editActions").classList.remove("hidden"); $("#deleteBtn").classList.remove("hidden");
   showTab("input"); preview(); renderLists(); serialHint();
@@ -1839,7 +1900,7 @@ function goReturn() {
 }
 
 $("#fSerial").addEventListener("input", serialHint);
-$("#fSerial").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#fItems").focus(); } });
+$("#fSerial").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); (isPub() ? pubInputs()[0] : $("#fItems")).focus(); } });
 $("#fItems").addEventListener("input", () => { suggest(); preview(); });
 $("#fItems").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#saveBtn").click(); } });
 $("#cancelBtn").onclick = () => { resetForm(); goReturn(); };
@@ -1880,7 +1941,7 @@ async function pumpQ() {
         const msg = (r.reason && r.reason.message) || String(r.reason);
         if (++b.tries < 4 && !/權限|密碼|通行碼/.test(msg)) { retry.push(b); return; }
         if (pendingRows.get(b.row.id) === b.row) pendingRows.delete(b.row.id);
-        alertBox(`第 ${b.row.serial} 號沒有存進去（${msg}）\n輸入的項目：${b.row.items}\n\n請重新輸入這一筆。`);
+        alertBox(`第 ${b.row.serial} 號沒有存進去（${msg}）\n輸入的內容：${b.row.items || "只有公費 " + b.row.subsidy}\n\n請重新輸入這一筆。`);
       });
       syncDot();
       if (retry.length) { await new Promise(r => setTimeout(r, 1500 * retry[0].tries)); sendQ.unshift(...retry); }
@@ -1890,7 +1951,8 @@ async function pumpQ() {
 $("#saveBtn").onclick = async () => {
   const d = formData();
   if (!currentPlan) { openStart(true); return; }
-  if (!d.items) { toast("請先輸入項目"); $("#fItems").focus(); return; }
+  if (isPub()) { if (!d.subsidy) { toast("請先輸入公費金額"); pubInputs()[0]?.focus(); return; } }
+  else if (!d.items) { toast("請先輸入項目；沒有項目的客人請勾選「只有公費」"); $("#fItems").focus(); return; }
   const prob = checkItems(true);
   if (prob.missing.length || prob.pkgErr.length) {
     await alertBox("無法儲存：\n" + (prob.missing.length ? `查無「${prob.missing.join("、")}」的醫令或套組\n` : "") + prob.pkgErr.join("\n") + "\n\n請修正輸入項目後再儲存。");
@@ -1937,7 +1999,7 @@ $("#saveBtn").onclick = async () => {
 $("#deleteBtn").onclick = async () => {
   const r = rows.find(x => x.id === editing);
   if (r && pendingRows.has(r.id)) { toast("這一筆還在送出，請過幾秒再刪除"); return; }
-  if (!r || !await confirmBox(`確定刪除 ${r.serial} 號（${r.items}）？\n刪除後無法復原，名單上會留下空白的 ${r.serial} 號。`, "刪除")) return;
+  if (!r || !await confirmBox(`確定刪除 ${r.serial} 號（${r.items || "只有公費"}）？\n刪除後無法復原，名單上會留下空白的 ${r.serial} 號。`, "刪除")) return;
   try { await Backend.call("deleteRow", r.id); toast("已刪除 " + r.serial + " 號"); returnRow = null; resetForm(); poll(true); goReturn(); }
   catch (e) { alertBox("刪除失敗：" + e.message); }
 };
@@ -1960,6 +2022,8 @@ function sheetRows() {
 const FEE_PENDING = "已有金額，但未輸入費用種類";
 const errText = (r, all) => [r.error, all || r.fee_error !== FEE_PENDING ? r.fee_error : ""].filter(Boolean).join("\n");
 const feeText = r => r.fee_label || (r.amount > 0 && r.items ? (r.fee_type || "未選種類") + r.amount : "");
+/** 畫面上的項目欄：沒有項目的客人標示「只有公費」（匯出的 Excel 仍留空白） */
+const itemsHtml = r => r.items ? esc(r.items) : `<span class="muted">（只有公費）</span>`;
 function renderLists() {
   const q = $("#search").value.trim().toUpperCase(), onlyErr = $("#onlyErr").checked;
   const filtering = !!q || onlyErr;
@@ -1969,7 +2033,7 @@ function renderLists() {
       if (!row) return `<tr class="blank" data-serial="${serial}"><td class="rn">${rn}</td><td class="sn">${serial}</td><td class="c-b add">＋ 新增</td><td class="c-c"></td><td class="c-d"></td><td class="c-e"></td><td class="c-f"></td></tr>`;
       const err = errText(row);
       return `<tr data-id="${esc(row.id)}" class="${row.id === editing ? "editing" : ""}" title="輸入人員：${esc(row.staff || "未記錄")}">
-        <td class="rn">${rn}</td><td class="sn">${serial}</td><td class="c-b">${esc(row.items)}</td><td class="c-c mono">${esc(row.codes)}</td>
+        <td class="rn">${rn}</td><td class="sn">${serial}</td><td class="c-b">${itemsHtml(row)}</td><td class="c-c mono">${esc(row.codes)}</td>
         <td class="c-d ${err ? "err" : ""}">${esc(err)}</td><td class="c-e">${esc(feeText(row))}</td><td class="c-f mono">${esc(row.fee_order)}</td></tr>`;
     }).join("");
   $("#listBody").innerHTML = html || `<tr><td colspan="7" class="muted" style="padding:12px">沒有符合的資料</td></tr>`;
@@ -1990,7 +2054,7 @@ function renderRecent() {
   note.textContent = !me ? "先設定「輸入人員」才能只看自己輸入的資料。" : `${me} 輸入的 ${myRows().length} 筆，最近改過的在前；點一筆可以接著修改。`;
   $("#recent").innerHTML = list.map(r => {
     const err = errText(r), other = view === "all" && (r.staff || "").trim() !== me;
-    return `<tr data-id="${esc(r.id)}" class="${r.id === editing ? "editing" : ""}"><td><b>${r.serial}</b></td><td>${esc(r.items)}</td><td class="mono hide-m">${esc(r.codes)}</td><td>${esc(feeText(r))}</td><td>${err ? `<span class="warn">${esc(err)}</span>` : ""}</td><td class="muted" style="white-space:nowrap;font-size:13px">${other ? esc(r.staff || "") + " " : ""}${hhmm(r.updated)}</td></tr>`;
+    return `<tr data-id="${esc(r.id)}" class="${r.id === editing ? "editing" : ""}"><td><b>${r.serial}</b></td><td>${itemsHtml(r)}</td><td class="mono hide-m">${esc(r.codes)}</td><td>${esc(feeText(r))}</td><td>${err ? `<span class="warn">${esc(err)}</span>` : ""}</td><td class="muted" style="white-space:nowrap;font-size:13px">${other ? esc(r.staff || "") + " " : ""}${hhmm(r.updated)}</td></tr>`;
   }).join("") || `<tr><td class="muted">${view === "me" ? "你在這一場還沒有輸入資料" : "還沒有資料"}</td></tr>`;
 }
 document.querySelectorAll("#recentSeg [data-rv]").forEach(b => b.onclick = () => { store.set("recentView", b.dataset.rv); renderRecent(); });
@@ -2512,12 +2576,12 @@ function feeFiltered() {
   return rows.filter(r => [r.items, r.subsidy, r.fee_type, r.staff].join(" ").toUpperCase().includes(t));
 }
 function feeOptions(cur) {
-  const names = engine.fees.map(f => f.name);
-  const opts = [""].concat(names);
-  if (cur && !names.includes(cur)) opts.push(cur);
+  const names = engine.fees.map(f => f.name).filter(n => n !== engine.NO_SELF);
+  const opts = [""].concat(names, engine.NO_SELF);
+  if (cur && !opts.includes(cur)) opts.push(cur);
   return opts.map(n => `<option value="${esc(n)}"${n === (cur || "") ? " selected" : ""}>${n ? esc(n) : "（空白）"}</option>`).join("");
 }
-function renderBulkFee() { $("#bulkFee").innerHTML = `<option value="">費用種類</option>` + engine.fees.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join(""); }
+function renderBulkFee() { $("#bulkFee").innerHTML = `<option value="">費用種類</option>` + engine.fees.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join("") + `<option value="${engine.NO_SELF}">${engine.NO_SELF}（只有公費）</option>`; }
 function renderFee(force) {
   if (!force && $("#feeBody").contains(document.activeElement)) return;
   for (const id of [...feeDirty.keys()]) if (!rows.find(r => r.id === id)) feeDirty.delete(id);
@@ -2528,8 +2592,8 @@ function renderFee(force) {
     const ov = v.amount_override === null || v.amount_override === undefined || v.amount_override === "" ? "" : v.amount_override;
     return `<tr data-fid="${esc(r.id)}" class="${feeSel.has(r.id) ? "sel" : ""}">
       <td class="ck"><input type="checkbox" data-act="sel"${feeSel.has(r.id) ? " checked" : ""} aria-label="選取流水號 ${r.serial}"></td>
-      <td class="sn">${r.serial}</td><td class="c-b">${esc(r.items)}</td>
-      <td class="amt${"amount_override" in c ? " chg" : ""}"><input type="number" data-f="amount_override" value="${esc(ov)}" placeholder="${esc(v.auto_amount)}" inputmode="numeric"></td>
+      <td class="sn">${r.serial}</td><td class="c-b">${itemsHtml(r)}</td>
+      <td class="amt${"amount_override" in c ? " chg" : ""}"><input type="number" data-f="amount_override" value="${esc(ov)}" placeholder="${engine.isNoSelf(v.fee_type) ? engine.NO_SELF : esc(v.auto_amount)}" inputmode="numeric"></td>
       <td class="sub${"subsidy" in c ? " chg" : ""}"><input type="text" data-f="subsidy" value="${esc(v.subsidy)}"></td>
       <td class="ft${"fee_type" in c ? " chg" : ""}"><select data-f="fee_type">${feeOptions(v.fee_type)}</select></td>
       <td class="c-e">${esc(feeText(v))}</td>
