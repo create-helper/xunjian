@@ -167,6 +167,11 @@
   #feeCats { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
   .staffcats { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
   .staffcats div span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .staffcats [data-staff] { cursor: pointer; }
+  .staffcats [data-staff] span:first-child { color: var(--accent); }
+  .staffcats [data-staff].sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  #staffRows { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  #staffRows .tablewrap { max-height: 320px; overflow: auto; }
   .staffcats .n { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
   .staffcats .amt { min-width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
   .bulk { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; background: var(--bg); border-radius: 10px; padding: 8px 10px; margin-bottom: 10px; font-size: 14px; }
@@ -287,8 +292,9 @@
       </div>
       <p id="feeTotals" style="margin:0 0 6px;font-size:14px"></p>
       <div class="feecats boxcats" id="feeCats"></div>
-      <p style="margin:10px 0 4px;font-size:14px"><b>各輸入人員</b>（這一場輸入的筆數與金額）</p>
+      <p style="margin:10px 0 4px;font-size:14px"><b>各輸入人員</b>（這一場輸入的筆數與金額，點名字看明細）</p>
       <div class="feecats boxcats staffcats" id="staffStats"></div>
+      <div id="staffRows" class="hidden"></div>
       <div class="bulk">
         <span>對勾選的 <b id="selN">0</b> 筆：</span>
         <span class="grp"><select id="bulkFee"><option value="">費用種類</option></select><button class="btn small" id="bulkFeeBtn" type="button">套用</button></span>
@@ -2161,16 +2167,35 @@ function renderStats() {
     return `<div class="${tot ? "tot" : f.amount ? "" : "zero"}"><span>${tot ? "已選費用合計" : esc(f.name)}</span><span>$${money(f.amount)}</span></div>`;
   }).join("");
   const st = staffStats();
-  const cell = (name, n, amt, cls) => `<div${cls ? ` class="${cls}"` : ""}><span>${esc(name)}</span><span class="n">${n} 筆</span><span class="amt">$${money(amt)}</span></div>`;
+  const cell = (name, n, amt, cls) => `<div${cls ? ` class="${cls}"` : ` data-staff="${esc(name)}" role="button" tabindex="0" aria-expanded="${name === openStaff}"${name === openStaff ? ' class="sel"' : ""}`}><span>${esc(name)}</span><span class="n">${n} 筆</span><span class="amt">$${money(amt)}</span></div>`;
   $("#staffStats").innerHTML = st.length
     ? st.map(s => cell(s.name, s.n, s.amount)).join("") + cell("合計", rows.length, st.reduce((a, s) => a + s.amount, 0), "tot")
     : `<div class="zero"><span>還沒有資料</span></div>`;
+  renderStaffRows();
 }
+// 點人名：列出這個人在這一場輸入的流水號和項目（再點一次收起來）
+let openStaff = null;
+const staffKey = r => (r.staff || "").trim() || "（未填名字）";
+function renderStaffRows() {
+  const box = $("#staffRows"), list = openStaff === null ? [] : rows.filter(r => staffKey(r) === openStaff).sort((a, b) => a.serial - b.serial);
+  const top = box.querySelector(".tablewrap") ? box.querySelector(".tablewrap").scrollTop : 0;
+  box.classList.toggle("hidden", !list.length);
+  box.innerHTML = list.length ? `<div class="formhead"><b>${esc(openStaff)}</b><span class="muted">${list.length} 筆，點一筆可以修改</span><button class="link" type="button" id="staffClose" style="margin-left:auto">收起</button></div>
+    <div class="tablewrap"><table><tbody>${list.map(r => `<tr data-id="${esc(r.id)}"><td><b>${r.serial}</b></td><td>${itemsHtml(r)}</td><td>${esc(feeText(r))}</td></tr>`).join("")}</tbody></table></div>` : "";
+  if (list.length) { box.querySelector(".tablewrap").scrollTop = top; $("#staffClose").onclick = () => toggleStaff(openStaff); }
+}
+function toggleStaff(name) { openStaff = openStaff === name ? null : name; $("#staffRows").innerHTML = ""; renderStats(); }
+$("#staffStats").addEventListener("click", e => { const c = e.target.closest("[data-staff]"); if (c) toggleStaff(c.dataset.staff); });
+$("#staffStats").addEventListener("keydown", e => {
+  const c = e.target.closest("[data-staff]"); if (!c || (e.key !== "Enter" && e.key !== " ")) return;
+  e.preventDefault(); const name = c.dataset.staff; toggleStaff(name);
+  const n = [...document.querySelectorAll("#staffStats [data-staff]")].find(x => x.dataset.staff === name); if (n) n.focus();
+});
 /** 每位輸入人員在這一場輸入的筆數和金額（依每筆的項目金額），筆數多的在前 */
 function staffStats() {
   const m = new Map();
   for (const r of rows) {
-    const k = (r.staff || "").trim() || "（未填名字）", e = m.get(k) || { name: k, n: 0, amount: 0 };
+    const k = staffKey(r), e = m.get(k) || { name: k, n: 0, amount: 0 };
     e.n++; e.amount += Number(r.amount) || 0; m.set(k, e);
   }
   return [...m.values()].sort((a, b) => b.n - a.n || b.amount - a.amount || a.name.localeCompare(b.name));
