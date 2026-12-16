@@ -161,6 +161,9 @@
   #pubBox { gap: 6px; }
   #pubBox:not(.hidden) { display: flex; }
   #pubBox > div { flex: 1 1 0; min-width: 0; }
+  .feehelp { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .feehelp summary { cursor: pointer; color: var(--accent); }
+  .feehelp p { margin: 6px 0 0; }
   .boxcats { gap: 6px; }
   .boxcats div { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
   .boxcats div.tot { border-color: var(--muted); }
@@ -199,6 +202,30 @@
     .hide-m { display: none; }
     .xlwrap { max-height: calc(100vh - 190px); }
     .toast { bottom: 24px; }
+    /* 費用分頁：手機一排至少兩格，縮小留白，少往下捲 */
+    #tab-fee .toolbar { flex-wrap: nowrap; gap: 6px; margin-bottom: 6px; }
+    #tab-fee .toolbar input[type=text] { min-width: 0; padding: 6px 8px; }
+    #tab-fee .toolbar .btn, .bulk .btn { flex: none; padding: 6px 8px; }
+    .feecats { padding: 5px; margin-bottom: 6px; font-size: 13px; }
+    .boxcats { gap: 4px; }
+    .boxcats div { padding: 2px 6px; gap: 4px; line-height: 1.5; }
+    #feeCats, .staffcats { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); }
+    #feeCats .tot { grid-column: 1 / -1; }
+    .staffcats .n { font-size: 12px; }
+    .staffcats .amt { min-width: 0; }
+    .staffcats div span:not(:first-child) { flex: none; }
+    #staffRows { margin: 4px 0 8px; padding: 6px 8px; }
+    #staffRows .tablewrap { max-height: 200px; }
+    #staffRows td { padding: 4px 6px; font-size: 14px; }
+    .bulk { gap: 5px; padding: 6px; margin-bottom: 6px; }
+    .bulk > span:first-child { width: 100%; font-size: 13px; }
+    .bulk .grp { display: flex; flex-wrap: nowrap; width: 100%; }
+    .bulk .grp select, .bulk .grp input { flex: 1; width: auto; min-width: 0; padding: 5px 8px; }
+    .feet th, .feet td { padding: 2px 4px; }
+    .feet .c-b { min-width: 72px; max-width: 110px; word-break: break-word; }
+    .feet td.amt { width: 68px; min-width: 68px; } .feet td.sub { width: 104px; min-width: 104px; } .feet td.ft { width: 84px; min-width: 84px; }
+    .feet input[type=text], .feet input[type=number], .feet select { padding: 3px 4px; }
+    .feet .c-e { min-width: 90px; }
   }
 </style>
 </head>
@@ -286,13 +313,13 @@
   <section id="tab-fee" class="hidden">
     <div class="card">
       <div class="toolbar">
-        <input type="text" id="feeSearch" placeholder="流水號（5、1-10、3,7）或項目／費用種類">
+        <input type="text" id="feeSearch" placeholder="流水號（1-10）或項目">
         <button class="btn small" id="feeSelAll" type="button">全選</button>
         <button class="btn small" id="feeSelNone" type="button">取消全選</button>
       </div>
-      <p id="feeTotals" style="margin:0 0 6px;font-size:14px"></p>
+      <p id="feeTotals" style="margin:0 0 4px;font-size:14px"></p>
       <div class="feecats boxcats" id="feeCats"></div>
-      <p style="margin:10px 0 4px;font-size:14px"><b>各輸入人員</b>（這一場輸入的筆數與金額，點名字看明細）</p>
+      <p style="margin:6px 0 4px;font-size:14px"><b>各輸入人員</b>（點名字看明細）</p>
       <div class="feecats boxcats staffcats" id="staffStats"></div>
       <div id="staffRows" class="hidden"></div>
       <div class="bulk">
@@ -310,7 +337,7 @@
         <button class="btn primary" id="feeSaveBtn" disabled>儲存變更</button>
         <button class="btn" id="feeUndoBtn" disabled>放棄變更</button>
       </div>
-      <p class="muted" style="margin-bottom:0">可直接在表格改金額、補助、費用種類，或勾選多筆後一次套用。改過的格子標綠色，按「儲存變更」才會存檔。金額留空 = 自動計算。<br><b>公司補助（從自費扣掉）：</b>「補助/公費」填自費1000，「費用種類」選自卡或自現，會自動算出剩下要收的金額。<br><b>公費（另外加，不影響自費）：</b>「補助/公費」填公卡3000。兩種都有用逗號隔開：自費1000,公卡3000。<br><b>沒有項目、只有公費：</b>到「輸入」分頁勾選「只有公費」直接填金額。<br><b>有項目，但全部公費：</b>「補助/公費」填種類和金額（例：公卡3000），「費用種類」選「無自費」，「金額」留空。</p>
+      <details class="feehelp"><summary>填寫說明（補助、公費怎麼填）</summary><p>可直接在表格改金額、補助、費用種類，或勾選多筆後一次套用。改過的格子標綠色，按「儲存變更」才會存檔。金額留空 = 自動計算。<br><b>公司補助（從自費扣掉）：</b>「補助/公費」填自費1000，「費用種類」選自卡或自現，會自動算出剩下要收的金額。<br><b>公費（另外加，不影響自費）：</b>「補助/公費」填公卡3000。兩種都有用逗號隔開：自費1000,公卡3000。<br><b>沒有項目、只有公費：</b>到「輸入」分頁勾選「只有公費」直接填金額。<br><b>有項目，但全部公費：</b>「補助/公費」填種類和金額（例：公卡3000），「費用種類」選「無自費」，「金額」留空。</p></details>
     </div>
   </section>
 
