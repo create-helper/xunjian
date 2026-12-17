@@ -73,6 +73,11 @@
   .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #222; color: #fff; padding: 10px 18px; border-radius: 999px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 40; max-width: 90vw; text-align: center; }
   .toast.show { opacity: .92; }
   .hidden { display: none !important; }
+  .pkgsides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; align-items: start; }
+  .pkhead { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; background: #eaf1fd; border-radius: 6px; position: sticky; top: 0; z-index: 1; }
+  .pkhead .link { margin-left: auto; }
+  .often .pkhead { background: #fff4c2; }
+  @media (max-width: 720px) { .pkgsides .often { order: -1; } }
   #boot { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 25; background: #f4f6f8; color: #1d2733; text-align: center; padding: 30vh 16px 0; }
   td, th, dd, .types { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
   .modal { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; z-index: 30; padding: 12px; }
@@ -384,13 +389,15 @@ window.onerror = function (m) {
         <button class="btn small" id="planCopyBtn" type="button">複製</button>
         <button class="btn small" id="planRenameBtn" type="button">改名</button>
         <button class="btn small danger" id="planDelBtn" type="button">刪除方案</button>
+        <button class="btn small" id="planDefBtn" type="button">設為新方案預設</button>
       </div>
       <div class="toolbar">
         <input type="text" id="dbSearch" placeholder="搜尋名稱、簡稱、代碼…">
         <button class="btn primary small" id="dbAddBtn">＋ 新增</button>
       </div>
       <div style="max-height:calc(100vh - 230px);overflow-y:auto;overflow-x:hidden">
-        <table class="dbt"><colgroup id="dbCols"></colgroup><thead id="dbHead"></thead><tbody id="dbBody"></tbody></table>
+        <div class="pkgsides hidden" id="pkgSides"></div>
+        <table class="dbt" id="dbTable"><colgroup id="dbCols"></colgroup><thead id="dbHead"></thead><tbody id="dbBody"></tbody></table>
       </div>
       <p class="muted" id="dbNote" style="margin-bottom:0"></p>
     </div>
@@ -482,8 +489,8 @@ window.onerror = function (m) {
       <label class="f">要不要使用過往方案？</label>
       <label class="planbtn" style="align-items:center"><input type="radio" name="sSrc" value="old" checked> <span>使用過往方案</span></label>
       <select id="sNewSrc" style="width:100%;margin:4px 0 2px"></select>
-      <p class="muted" style="margin:0 0 6px;font-size:13px">沿用它的套組；名單從空白開始（以前的名單只保存在後台，管理者看得到）。</p>
-      <label class="planbtn" style="align-items:center"><input type="radio" name="sSrc" value="new"> <span>不用，建立新方案（空白套組）</span></label>
+      <p class="muted" style="margin:0 0 6px;font-size:13px">名稱不改 = 同一家公司再開一場；<b>改成別的公司名稱 = 複製它的套組成新方案，原本的方案不會變</b>。名單都從空白開始（以前的名單保存在後台，管理者看得到）。</p>
+      <label class="planbtn" style="align-items:center"><input type="radio" name="sSrc" value="new"> <span>不用，建立新方案（帶入新方案預設套組）</span></label>
       <label class="f" for="sNewPlan">場次名稱</label>
       <input type="text" id="sNewPlan" autocomplete="off" placeholder="請輸入公司名稱">
       <div class="actions">
@@ -512,8 +519,9 @@ window.onerror = function (m) {
 <div class="modal hidden" id="pkgModal">
   <div class="dialog">
     <h2 id="pkgTitle">新增套組</h2>
-    <label class="f" for="pScope">放在</label>
-    <select id="pScope" style="width:100%"></select>
+    <p class="muted" id="pWhere" style="margin:0"></p>
+    <label class="f" for="pScope">放在哪一邊</label>
+    <select id="pScope" style="width:100%"><option value="often">常動用套組</option><option value="fixed">固定套組</option></select>
     <label class="f" for="pName">套組名稱</label>
     <input type="text" id="pName" placeholder="例如：肝膽腎">
     <label class="f" for="pAlias">簡稱（輸入時用的關鍵字，多個用逗號分隔）</label>
@@ -579,10 +587,22 @@ const Engine = (() => {
     return isNaN(n) ? null : n;
   }
 
-  /** 實際使用的套組 = 方案的套組（優先）+ 共用套組 */
+  /** 每個方案有自己的一份套組：固定套組（fixed: 1）和常動用套組，改了不會影響別的方案。
+   *  以前的「共用套組」（ref.packages）只當作範本、不再修改：還沒改過固定套組的方案直接讀範本，第一次修改時才複製成自己的一份 */
+  function ownPackages(ref, plan) {
+    if (!plan.own && !(plan.packages || []).some(p => p.fixed))
+      plan.packages = (plan.packages || []).concat((ref.packages || []).map(p => Object.assign({}, p, { fixed: 1 })));
+    plan.own = true;
+    return plan;
+  }
+  /** 新方案預設套組：另外存一份（ref.defaults），改了只影響之後建立的新方案；還沒設定過就用原本的固定套組 */
+  const DEF = "__def";
+  const defaultsOf = ref => ref.defaults || (ref.packages || []).map(p => Object.assign({}, p, { fixed: 1 }));
+  /** 實際使用的套組：常動用的優先，再來是固定的 */
   function effectivePackages(ref, planId) {
-    const plan = (ref.plans || []).find(p => p.id === planId);
-    return (plan ? plan.packages || [] : []).concat(ref.packages || []);
+    const plan = planId === DEF ? { packages: defaultsOf(ref), own: true } : (ref.plans || []).find(p => p.id === planId);
+    const list = ownPackages(ref, Object.assign({}, plan || { packages: [] })).packages;
+    return list.filter(p => !p.fixed).concat(list.filter(p => p.fixed));
   }
   function create(ref, planId) {
     const items = ref.items || [], packages = effectivePackages(ref, planId), fees = ref.fees || [];
@@ -847,7 +867,7 @@ const Engine = (() => {
     }
     return { NO_SELF, isNoSelf, computeRow, feeOrder, feeLabel, summary, keywords, fees, packages, convertItems, checkPackage };
   }
-  return { create, effectivePackages, normalizeInput, nt, splitList, toPrice };
+  return { create, effectivePackages, ownPackages, DEF, defaultsOf, normalizeInput, nt, splitList, toPrice };
 })();
 
 /* =====================================================================
@@ -943,7 +963,7 @@ const planOfRow = r => r.plan || DEFAULT_PLAN;
 function normRef(ref) {
   ref = Object.assign({ items: [], packages: [], fees: [] }, ref || {});
   ref.plans = (Array.isArray(ref.plans) ? ref.plans : []).filter(p => p && p.name).map(p => ({
-    id: p.id || (p.name === DEFAULT_PLAN_NAME ? DEFAULT_PLAN : "p" + hash(String(p.name))), name: String(p.name), packages: p.packages || [],
+    id: p.id || (p.name === DEFAULT_PLAN_NAME ? DEFAULT_PLAN : "p" + hash(String(p.name))), name: String(p.name), packages: p.packages || [], own: !!p.own,
     passHash: p.passHash || "", passDay: p.passDay || "", sid: p.sid || "", sessions: Array.isArray(p.sessions) ? p.sessions : [],
     created: p.created || 0, by: p.by || "" }));
   if (!ref.plans.length) ref.plans.push({ id: DEFAULT_PLAN, name: DEFAULT_PLAN_NAME, packages: [] });
@@ -1488,18 +1508,25 @@ $("#sOk").onclick = async () => {
   if (!quick) {   // 伺服器還是舊版：用原本的方式
     try { await loadRef(true); } catch (e) {}   // 先拿最新的場次，避免兩個人同時建立
   }
+  else {          // 要建立新場次：先拿最新的方案，免得用這台裝置上的舊套組蓋掉別人改過的
+    $("#sOk").disabled = true;
+    try { reference = normRef(await Backend.call("getReference")); rebuild(); }
+    catch (e) { toast("連線失敗：" + e.message); return; }
+    finally { $("#sOk").disabled = false; }
+  }
   const found = quick ? null : await findTodayPlan(pass);
   if (found) { setUnlocked(found.id, found.passHash); enterPlan(found.id); return; }
   if (pass.length < 4) { toast("場次密碼至少 4 個字"); $("#sPass").select(); return; }
   // 今天第一個用這組密碼的人：建立這一場
   pendingPass = pass;
   const past = reference.plans.filter(p => !(p.passHash && planDay(p) === today())).slice().sort((a, b) => (b.created || 0) - (a.created || 0));
-  $("#sNewSrc").innerHTML = past.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.packages.length ? `（${p.packages.length} 個套組）` : ""}</option>`).join("") || `<option value="">（沒有過往方案）</option>`;
+  $("#sNewSrc").innerHTML = past.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${oftenN(p) ? `（${oftenN(p)} 個常動用套組）` : ""}</option>`).join("") || `<option value="">（沒有過往方案）</option>`;
   document.querySelector('input[name=sSrc][value=' + (past.length ? "old" : "new") + ']').checked = true;
   fillNewName();
   showStep(2);
 };
 $("#sPass").addEventListener("keydown", e => { if (e.key === "Enter") $("#sOk").click(); });
+const oftenN = p => p.packages.filter(x => !x.fixed).length;
 function fillNewName() {
   const useOld = document.querySelector('input[name=sSrc]:checked').value === "old", src = planById($("#sNewSrc").value);
   // 新方案不預填，輸入框裡用灰字提醒輸入公司名稱；沿用過往方案時帶入它的名稱
@@ -1508,19 +1535,23 @@ function fillNewName() {
 $("#sNewSrc").addEventListener("change", () => { document.querySelector('input[name=sSrc][value=old]').checked = true; fillNewName(); });
 document.querySelectorAll('input[name=sSrc]').forEach(r => r.addEventListener("change", fillNewName));
 $("#sBack").onclick = () => { pendingPass = ""; $("#sPass").value = ""; showStep(1); $("#sPass").focus(); };
+/** 新方案：有自己的一份套組（從 src 複製；沒有 src 就帶入新方案預設套組） */
+const newPlan = (id, name, src, by) => Engine.ownPackages(reference, { id, name, packages: clone(src ? src.packages : Engine.defaultsOf(reference)), own: !src || !!src.own, created: Date.now(), by });
 $("#sAddPlan").onclick = async () => {
   const name = $("#sNewPlan").value.trim();
   if (!name) { $("#sNewPlan").focus(); toast("請輸入公司名稱"); return; }
   const useOld = document.querySelector('input[name=sSrc]:checked').value === "old";
   const src = useOld ? planById($("#sNewSrc").value) : null;
   if (useOld && !src) { toast("請選擇過往方案，或改選建立新方案"); return; }
-  if (reference.plans.some(p => p.name === name && (!src || p.id !== src.id))) { toast("已經有同名的場次，請換一個名稱"); return; }
+  // 名稱沒改 = 同一家公司再開一場（沿用同一個方案）；名稱改了 = 複製成新方案，原本的方案完全不動
+  const reuse = src && src.name === name ? src : null;
+  if (reference.plans.some(p => p.name === name && p !== reuse)) { toast("已經有同名的場次，請換一個名稱"); return; }
   $("#sAddPlan").disabled = true; $("#sAddPlan").textContent = "建立中…";
   try {
     // Google 新版：伺服器在一次請求裡完成「今天已經有人用這組密碼開了就加入，否則建立」，兩人同時建立也只會有一場
     if (gas && gas.startPlan) {
       const by = $("#sStaff").value.trim();
-      const np = src ? Object.assign(clone(planById(src.id)), { name }) : { id: "p" + uid(), name, packages: [], created: Date.now(), by };
+      const np = reuse ? Engine.ownPackages(reference, clone(reuse)) : newPlan("p" + uid(), name, src, by);
       newSession(np, by);
       try {
         const res = await gas.startPlan(pendingPass, np);
@@ -1538,22 +1569,22 @@ $("#sAddPlan").onclick = async () => {
     }
     // 你在選擇的這段時間，可能已經有同一場的人先建立了：先重新確認
     // 重新讀資料庫、換算新場次的密碼，兩件事同時送出（合併成一次請求）
-    const newId = src ? src.id : "p" + uid();
+    const newId = reuse ? reuse.id : "p" + uid();
     const [, ph0] = await Promise.all([loadRef(true).catch(() => {}), passHash(newId, pendingPass)]);
     const early = await findTodayPlan(pendingPass);
     if (early) { setUnlocked(early.id, early.passHash); pendingPass = ""; toast(`「${early.name}」剛剛已經有人建立了，已幫你加入`); enterPlan(early.id); return; }
-    const srcBefore = src ? clone(planById(src.id)) : null;
+    const srcBefore = reuse ? clone(planById(reuse.id)) : null;
     const next = clone(reference);
     let id, ph;
-    if (src) {
+    if (reuse) {
       // 沿用過往方案：開新的一場（新的場次編號），舊名單原封不動留在後台
       id = newId; ph = ph0;
-      const np = next.plans.find(p => p.id === id);
+      const np = Engine.ownPackages(next, next.plans.find(p => p.id === id));
       Object.assign(np, { name, passHash: ph, passDay: today(), __start: true });
       newSession(np, $("#sStaff").value.trim());
     } else {
       id = newId; ph = ph0;
-      const np = { id, name, packages: [], passHash: ph, passDay: today(), created: Date.now(), by: $("#sStaff").value.trim() };
+      const np = Object.assign(newPlan(id, name, src, $("#sStaff").value.trim()), { passHash: ph, passDay: today() });
       newSession(np, np.by);
       next.plans.unshift(np);
     }
@@ -1833,7 +1864,8 @@ async function addAliasTo(kw) {
   const hit = r => Engine.splitList(r.alias).concat([r.name]).map(Engine.nt).includes(key);
   const next = clone(reference);
   const plan = next.plans.find(p => p.id === currentPlan);
-  const target = next.items.find(hit) || (plan && plan.packages.find(hit)) || next.packages.find(hit);
+  if (plan) Engine.ownPackages(next, plan);
+  const target = next.items.find(hit) || (plan && (plan.packages.find(p => !p.fixed && hit(p)) || plan.packages.find(hit)));
   if (!target) { alertBox(`找不到「${t.trim()}」，請確認名稱，或改用「新增為單項／套組」。`); return; }
   target.alias = Engine.splitList(target.alias).concat([kw]).join(",");
   if (await commitSetup(next, `已把「${kw}」加為「${target.name}」的簡稱`)) checkItems(true);
@@ -2341,20 +2373,31 @@ const clone = o => JSON.parse(JSON.stringify(o));
 let viewPlan = null;   // 資料庫 → 套組 目前檢視的方案
 function renderPlanBar() {
   const list = accessiblePlans();
-  if (!viewPlan || !canAccess(viewPlan)) viewPlan = canAccess(currentPlan) ? currentPlan : (list[0] || {}).id || "";
-  $("#planSel").innerHTML = list.map(p => `<option value="${esc(p.id)}"${p.id === viewPlan ? " selected" : ""}>方案：${esc(p.name)}${p.id === currentPlan ? "（我正在用）" : ""}</option>`).join("");
+  if (viewPlan !== DEF && (!viewPlan || !canAccess(viewPlan))) viewPlan = canAccess(currentPlan) ? currentPlan : (list[0] || {}).id || "";
+  $("#planSel").innerHTML = list.map(p => `<option value="${esc(p.id)}"${p.id === viewPlan ? " selected" : ""}>方案：${esc(p.name)}${p.id === currentPlan ? "（我正在用）" : ""}</option>`).join("") + `<option value="${DEF}"${viewPlan === DEF ? " selected" : ""}>★ 新方案預設套組</option>`;
+  ["#planCopyBtn", "#planRenameBtn", "#planDelBtn", "#planDefBtn"].forEach(b => $(b).classList.toggle("hidden", viewPlan === DEF));
   $("#planDelBtn").disabled = reference.plans.length <= 1;
 }
-function pkgRowsHtml(scope, q) {
-  const eng = Engine.create(reference, viewPlan);
-  return (scope ? planById(scope).packages : reference.packages).map((p, i) => ({ p, i }))
+/** 一個方案的全部套組（固定＋常動用），順序和存檔時相同 */
+const DEF = Engine.DEF, pkWhere = id => id === DEF ? "新方案預設套組" : `方案「${planName(id)}」`;
+const pkgsOf = id => { if (id === DEF) return clone(Engine.defaultsOf(reference)); const p = planById(id); return p ? Engine.ownPackages(reference, clone(p)).packages : []; };
+function pkgRowsHtml(list, fixed, q) {
+  const eng = Engine.create(reference, viewPlan), often = new Set(list.filter(p => !p.fixed).flatMap(keysOf));
+  return list.map((p, i) => ({ p, i })).filter(({ p }) => !!p.fixed === fixed)
     .filter(({ p }) => !q || [p.name, p.alias, p.content].join(" ").toUpperCase().includes(q))
     .map(({ p, i }) => {
       const c = eng.checkPackage(p);
       const msgs = c.errs.concat(c.warns);
+      if (fixed && keysOf(p).some(k => often.has(k))) msgs.push("常動用套組有同名的，會以常動用的為準");
       const status = msgs.length ? `<span class="warn">${esc(msgs.join("\n"))}</span>` : `<span class="mono" style="font-size:12px">${esc(c.codes)}</span>`;
-      return `<tr data-dbrow="${i}" data-scope="${esc(scope)}"><td><b>${esc(p.name)}</b><span class="sub">簡稱：${esc(p.alias || "—")}</span></td><td>${esc(p.content)}<span class="sub">${status}</span></td><td class="num">${money(Engine.toPrice(p.price))}</td></tr>`;
+      return `<tr data-dbrow="${i}"><td><b>${esc(p.name)}</b><span class="sub">簡稱：${esc(p.alias || "—")}</span></td><td>${esc(p.content)}<span class="sub">${status}</span></td><td class="num">${money(Engine.toPrice(p.price))}</td></tr>`;
     }).join("");
+}
+function pkgSideHtml(list, fixed, q) {
+  const n = list.filter(p => !!p.fixed === fixed).length;
+  return `<div class="${fixed ? "" : "often"}"><div class="pkhead"><b>${fixed ? "固定套組" : "常動用套組"}</b><span class="muted">${n} 個</span><button class="link" type="button" data-addpkg="${fixed ? "fixed" : "often"}">＋ 新增</button></div>
+    <table class="dbt"><colgroup><col style="width:34%"><col style="width:46%"><col style="width:20%"></colgroup><tbody>${pkgRowsHtml(list, fixed, q)
+      || `<tr><td colspan="3" class="muted">${q && n ? "沒有符合的套組" : "還沒有套組"}</td></tr>`}</tbody></table></div>`;
 }
 const DB_VIEW = {
   // [欄寬, 標題, 內容]
@@ -2365,23 +2408,23 @@ const DB_VIEW = {
          ["55%", "醫令／統計分類", r => `<span class="mono">${esc(r.code)}</span><span class="sub">${esc(r.category || "")}</span>`]],
   tubeTypes: [["40%", "試管種類", r => `<b>${esc(r.name)}</b>${r.color ? `<span class="sub">${esc(r.color)}</span>` : ""}`],
               ["60%", "使用的單項", r => { const u = usedBy(r.name); return u.length ? esc(u.join("、")) : "—"; }]],
-  packages: [["34%", "套組", null], ["48%", "內容／轉換結果", null], ["18%", "費用", null, "num"]],
+  packages: [],
 };
 function renderDb() {
   const q = $("#dbSearch").value.trim().toUpperCase();
   const view = DB_VIEW[dbPart];
   $("#planBar").classList.toggle("hidden", dbPart !== "packages");
+  $("#dbTable").classList.toggle("hidden", dbPart === "packages");
+  $("#pkgSides").classList.toggle("hidden", dbPart !== "packages");
   $("#dbCols").innerHTML = view.map(([w]) => `<col style="width:${w}">`).join("");
   $("#dbHead").innerHTML = "<tr>" + view.map(([, l, , n]) => `<th class="${n || ""}">${l}</th>`).join("") + "</tr>";
   const span = view.length;
   if (dbPart === "packages") {
     renderPlanBar();
-    $("#dbBody").innerHTML =
-      `<tr class="sect"><td colspan="${span}">方案「${esc(planName(viewPlan))}」的套組</td></tr>` +
-      (pkgRowsHtml(viewPlan, q) || `<tr><td colspan="${span}" class="muted">這個方案還沒有套組</td></tr>`) +
-      `<tr class="sect"><td colspan="${span}">共用套組（所有方案都會用到）</td></tr>` +
-      (pkgRowsHtml("", q) || `<tr><td colspan="${span}" class="muted">沒有符合的共用套組</td></tr>`);
-    $("#dbNote").textContent = "點任一套組可以修改。方案的套組和共用套組同名時，以方案的為準；同一個簡稱如果同時是單項，輸入時會先對應到單項。";
+    const list = pkgsOf(viewPlan);
+    $("#pkgSides").innerHTML = viewPlan ? pkgSideHtml(list, true, q) + pkgSideHtml(list, false, q) : "";
+    $("#pkgSides").querySelectorAll("[data-addpkg]").forEach(b => b.onclick = () => openPkg(-1, viewPlan, { fixed: b.dataset.addpkg === "fixed" ? 1 : 0 }));
+    $("#dbNote").textContent = (viewPlan === DEF ? "建立全新的方案時，會自動帶入這裡的套組。修改後只影響之後建立的新方案，已經有的方案不會變；" : `這裡改的套組只會影響方案「${planName(viewPlan)}」，其他方案不會變；`) + `「單項醫令」則是所有方案一起變。點套組可以修改，也可以換到另一邊。兩邊有同名的套組時，以常動用的為準。`;
     return;
   }
   const list = (reference[dbPart] || []).map((r, i) => ({ r, i }));
@@ -2400,7 +2443,7 @@ async function commitSetup(next, msg) {
   try {
     // 只送出有改的部分；方案逐一比對
     const setup = {};
-    for (const k of ["items", "packages", "fees", "tubeTypes", "adminHash", "adminHint"])
+    for (const k of ["items", "packages", "defaults", "fees", "tubeTypes", "adminHash", "adminHint"])
       if (JSON.stringify(next[k] ?? "") !== JSON.stringify(reference[k] ?? "")) setup[k] = next[k] ?? "";
     const before = new Map(reference.plans.map(p => [p.id, JSON.stringify(p)]));
     const planOps = { upsert: next.plans.filter(p => before.get(p.id) !== JSON.stringify(p)), remove: reference.plans.filter(p => !next.plans.some(x => x.id === p.id)).map(p => p.id) };
@@ -2408,6 +2451,8 @@ async function commitSetup(next, msg) {
     const got = await Backend.call("saveSetup", setup, planOps);
     reference = normRef(got && got.plans ? got : await Backend.call("getReference")); rebuild();
     renderBulkFee(); renderDb(); recompute(); renderData(); preview();
+    // 舊版 Code.gs 不認得預設套組，會直接略過：要講清楚沒有存到
+    if (setup.defaults && JSON.stringify(reference.defaults) !== JSON.stringify(setup.defaults)) { alertBox("預設套組沒有存到：Google 那邊的 Code.gs 還是舊版，請先更新 Code.gs 並重新部署。"); return false; }
     toast(msg); poll(true);
     return true;
   } catch (e) { alertBox("儲存失敗：" + e.message); return false; }
@@ -2427,8 +2472,8 @@ $("#planNewBtn").onclick = async () => {
   if (!name) return;
   const id = "p" + uid(), ph = await askNewPlanPass(id); if (!ph) return;
   const next = clone(reference);
-  next.plans.push(Object.assign({ id, name, packages: [], passHash: ph, passDay: today(), created: Date.now(), by: staff() }, (() => { const t = {}; newSession(t, staff()); return t; })()));
-  if (await commitSetup(next, `已新增方案「${name}」（還沒有套組）`)) { setUnlocked(id, ph); viewPlan = id; renderDb(); }
+  next.plans.push(Object.assign(newPlan(id, name, null, staff()), { passHash: ph, passDay: today() }, (() => { const t = {}; newSession(t, staff()); return t; })()));
+  if (await commitSetup(next, `已新增方案「${name}」（已帶入預設套組）`)) { setUnlocked(id, ph); viewPlan = id; renderDb(); }
 };
 $("#planCopyBtn").onclick = async () => {
   const src = planById(viewPlan); if (!src) return;
@@ -2436,7 +2481,7 @@ $("#planCopyBtn").onclick = async () => {
   if (!name) return;
   const id = "p" + uid(), ph = await askNewPlanPass(id); if (!ph) return;
   const next = clone(reference);
-  next.plans.push(Object.assign({ id, name, packages: clone(src.packages), passHash: ph, passDay: today(), created: Date.now(), by: staff() }, (() => { const t = {}; newSession(t, staff()); return t; })()));
+  next.plans.push(Object.assign(newPlan(id, name, src, staff()), { passHash: ph, passDay: today() }, (() => { const t = {}; newSession(t, staff()); return t; })()));
   if (await commitSetup(next, `已複製成「${name}」`)) { setUnlocked(id, ph); viewPlan = id; renderDb(); }
 };
 async function renamePlan(id) {
@@ -2464,7 +2509,7 @@ async function deletePlan(id) {
   let n = "";
   if (isAdmin()) { try { n = ((await Backend.call("planCounts"))[p.id] || 0) + " 筆"; } catch (e) {} }
   else if (id === currentPlan) n = rows.length + " 筆";
-  if (!await confirmBox(`確定刪除方案「${p.name}」？\n${p.packages.length ? `它的 ${p.packages.length} 個套組會刪除；` : ""}名單${n ? " " + n : ""}會先備份再清空。\n其他方案不受影響。正在用這個方案的人會被要求重新選方案。`, "刪除方案")) return;
+  if (!await confirmBox(`確定刪除方案「${p.name}」？\n它的套組會一起刪除；名單${n ? " " + n : ""}會先備份再清空。\n其他方案不受影響。正在用這個方案的人會被要求重新選方案。`, "刪除方案")) return;
   try { await Backend.call("clearPlan", p.id, p.name, null); } catch (e) { alertBox("刪除失敗：" + e.message); return; }
   const next = clone(reference);
   next.plans = next.plans.filter(x => x.id !== p.id);
@@ -2472,6 +2517,12 @@ async function deletePlan(id) {
   if (await commitSetup(next, `已刪除方案「${p.name}」`) && p.id === currentPlan) { currentPlan = ""; store.set("plan", ""); rawRows = []; recompute(); renderData(); openStart(true); }
   renderPlanSettings();
 }
+$("#planDefBtn").onclick = async () => {
+  const id = viewPlan, list = pkgsOf(id), f = list.filter(p => p.fixed).length;
+  if (!await confirmBox(`把方案「${planName(id)}」的套組（固定 ${f} 個、常動用 ${list.length - f} 個）設為新方案的預設？\n會取代目前的預設套組；已經有的方案都不會變。`, "設為預設", false)) return;
+  const next = clone(reference); next.defaults = pkgsOf(id);
+  if (await commitSetup(next, "已設為新方案預設套組")) { viewPlan = DEF; renderDb(); }
+};
 $("#planDelBtn").onclick = () => deletePlan(viewPlan);
 async function renderDaySel() {
   $("#dayBox").classList.toggle("hidden", !isAdmin());
@@ -2516,11 +2567,20 @@ async function renderPlanSettings() {
   });
 }
 
-let recIndex = -1, recPart = "items";
+let recIndex = -1, recPart = "items", recOrig = null;
+const CHANGED = "這一筆剛剛被其他人修改或刪除了。\n請關閉視窗，重新打開後再改。";
+/** 視窗開著時資料庫可能已經更新，順序會變：存檔前用內容重新找到同一筆 */
+function recFind() {
+  if (recIndex < 0) return true;
+  recIndex = (reference[recPart] || []).findIndex(r => JSON.stringify(r) === recOrig);
+  if (recIndex >= 0) return true;
+  recIndex = 0; alertBox(CHANGED); return false;
+}
 function openRec(i, part = dbPart, preset = {}) {
   recPart = part;
   const sc = SCHEMA[recPart]; recIndex = i;
   const r = i >= 0 ? reference[recPart][i] : preset;
+  recOrig = JSON.stringify(r);
   $("#recTitle").textContent = (i >= 0 ? "修改" : "新增") + sc.label + (i >= 0 && r.name ? "：" + r.name : "");
   $("#recFields").innerHTML = sc.fields.map(f => `<label class="f" for="rf_${f.k}">${esc(f.l)}</label><input type="${f.num ? "number" : "text"}" id="rf_${f.k}"${f.num ? ' inputmode="numeric"' : ""}${f.list ? ` list="dl_${f.list}"` : ""} autocomplete="off">`).join("");
   sc.fields.forEach(f => { $("#rf_" + f.k).value = r[f.k] ?? ""; });
@@ -2534,17 +2594,20 @@ function openRec(i, part = dbPart, preset = {}) {
 }
 $("#recCancelBtn").onclick = () => $("#recModal").classList.add("hidden");
 $("#recSaveBtn").onclick = async () => {
+  if (!recFind()) return;
   const sc = SCHEMA[recPart], rec = {};
   const old = recIndex >= 0 ? reference[recPart][recIndex] : {};
   Object.assign(rec, old);
   for (const f of sc.fields) { const v = $("#rf_" + f.k).value.trim(); rec[f.k] = f.num ? (v === "" ? "" : Number(v)) : v; }
   for (const k of sc.required) if (rec[k] === "" || rec[k] == null) { alertBox("請填寫「" + sc.fields.find(f => f.k === k).l.replace(/（.*$/, "") + "」"); return; }
-  const list = (reference[recPart] || []).slice();
+  let list = (reference[recPart] || []).slice();
   if (recPart !== "tubeTypes") {
     const keys = Engine.splitList(rec.alias).concat([rec.name]).map(Engine.nt);
     const dup = list.find((x, j) => j !== recIndex && Engine.splitList(x.alias).concat([x.name]).map(Engine.nt).some(k => keys.includes(k)));
     if (dup && !await confirmBox(`名稱或簡稱和「${dup.name}」重複，輸入時只會對應到排在前面的那一個。\n仍要儲存嗎？`, "仍要儲存", false)) return;
   } else if (list.some((x, j) => j !== recIndex && Engine.nt(x.name) === Engine.nt(rec.name))) { alertBox("已經有同名的試管種類"); return; }
+  if (!recFind()) return;
+  list = (reference[recPart] || []).slice();   // 確認視窗開著時可能又更新過
   if (recIndex >= 0) list[recIndex] = rec; else list.push(rec);
   $("#recSaveBtn").disabled = true;
   const ok = await saveRefPart(recPart, list, recIndex >= 0 ? "已更新" : "已新增");
@@ -2552,34 +2615,39 @@ $("#recSaveBtn").onclick = async () => {
   if (ok) $("#recModal").classList.add("hidden");
 };
 $("#recDelBtn").onclick = async () => {
+  if (!recFind()) return;
   const r = reference[recPart][recIndex];
   let extra = "";
   if (recPart === "items") {
     const keys = Engine.splitList(r.alias).concat([r.name]).map(Engine.nt);
-    const used = (reference.packages || []).filter(p => Engine.splitList(p.content).map(Engine.nt).some(k => keys.includes(k)));
+    const used = [...new Map(reference.plans.map(p => p.id).concat(DEF).flatMap(id => Engine.effectivePackages(reference, id)).map(p => [p.name, p])).values()].filter(p => Engine.splitList(p.content).map(Engine.nt).some(k => keys.includes(k)));
     if (used.length) extra = `\n\n注意：套組 ${used.map(p => "「" + p.name + "」").join("、")} 有用到它，刪除後那些套組會出現錯誤。`;
   }
   if (recPart === "tubeTypes") { const u = usedBy(r.name); if (u.length) extra = `\n\n${u.join("、")} 仍設定這個種類，刪除後它們的種類會顯示為未設定。`; }
   if (!await confirmBox(`確定刪除「${r.name}」？${extra}`, "刪除")) return;
+  if (!recFind()) return;
   const ok = await saveRefPart(recPart, reference[recPart].filter((_, j) => j !== recIndex), "已刪除");
   if (ok) $("#recModal").classList.add("hidden");
 };
 
-// ---------- 套組編輯（方案套組或共用套組）
-let pkgEdit = { scope: "", index: -1 };
-const listOf = scope => scope ? (planById(scope) || { packages: [] }).packages : reference.packages;
-const keysOf = p => Engine.splitList(p.alias).concat(p.name ? [p.name] : []).map(Engine.nt);
-function pkgDraft() { return { name: $("#pName").value.trim(), alias: $("#pAlias").value.trim(), content: Engine.normalizeInput($("#pContent").value), price: $("#pPrice").value.trim() }; }
-function refWithDraft(draft, scope) {
-  const next = clone(reference);
-  const listIn = s => s ? next.plans.find(p => p.id === s).packages : next.packages;
-  if (pkgEdit.index >= 0) listIn(pkgEdit.scope).splice(pkgEdit.index, 1);
-  listIn(scope).push(draft);
-  return next;
+// ---------- 套組編輯（只改一個方案自己的那一份）
+let pkgEdit = { plan: "", orig: null };   // orig：正在修改的套組原本的內容；null = 新增
+const pkgKey = p => JSON.stringify([p.name || "", p.alias || "", p.content || "", String(p.price ?? ""), !!p.fixed]);
+/** 在 ref 裡找到要改的方案（先變成自己的一份）和套組位置；位置用內容找，別人同時增刪也不會改到別的套組 */
+function pkgTarget(ref) {
+  if (pkgEdit.plan === DEF) ref.defaults = clone(Engine.defaultsOf(ref));
+  const plan = pkgEdit.plan === DEF ? { packages: ref.defaults, own: true } : ref.plans.find(p => p.id === pkgEdit.plan);
+  if (!plan) return null;
+  Engine.ownPackages(ref, plan);
+  const i = pkgEdit.orig ? plan.packages.findIndex(p => pkgKey(p) === pkgKey(pkgEdit.orig)) : -1;
+  return pkgEdit.orig && i < 0 ? null : { list: plan.packages, i };
 }
+const keysOf = p => Engine.splitList(p.alias).concat(p.name ? [p.name] : []).map(Engine.nt);
+function pkgDraft() { return { name: $("#pName").value.trim(), alias: $("#pAlias").value.trim(), content: Engine.normalizeInput($("#pContent").value), price: $("#pPrice").value.trim() === "" ? "" : Number($("#pPrice").value), ...($("#pScope").value === "fixed" ? { fixed: 1 } : {}) }; }
 function pkgPreview() {
-  const draft = pkgDraft(), scope = $("#pScope").value;
-  const c = Engine.create(refWithDraft(draft, scope), scope || viewPlan).checkPackage(draft);
+  const draft = pkgDraft(), next = clone(reference), t = pkgTarget(next);
+  if (t) { if (t.i >= 0) t.list[t.i] = draft; else t.list.push(draft); }
+  const c = Engine.create(next, pkgEdit.plan).checkPackage(draft);
   $("#pkPreview").textContent = c.codes || "—";
   const msgs = c.errs.concat(c.warns);
   $("#pkErr").textContent = msgs.join("\n");
@@ -2588,12 +2656,13 @@ function pkgPreview() {
   $("#pSumBtn").dataset.sum = c.sum ?? "";
   return c;
 }
-function openPkg(i, scope, preset) {
-  scope = scope || "";
-  pkgEdit = { scope, index: i };
-  const p = i >= 0 ? listOf(scope)[i] : Object.assign({ name: "", alias: "", content: "", price: "" }, preset || {});
-  $("#pScope").innerHTML = accessiblePlans().map(pl => `<option value="${esc(pl.id)}">方案：${esc(pl.name)}</option>`).join("") + `<option value="">共用套組（所有方案）</option>`;
-  $("#pScope").value = scope;
+function openPkg(i, planId, preset) {
+  if (planId !== DEF && !planById(planId)) { openStart(true); return; }
+  const p = i >= 0 ? pkgsOf(planId)[i] : Object.assign({ name: "", alias: "", content: "", price: "" }, preset || {});
+  if (!p) return;
+  pkgEdit = { plan: planId, orig: i >= 0 ? p : null };
+  $("#pScope").value = p.fixed ? "fixed" : "often";
+  $("#pWhere").textContent = planId === DEF ? "新方案預設套組：只影響之後建立的新方案" : `只會改到方案「${planName(planId)}」，其他方案不受影響`;
   $("#pkgTitle").textContent = i >= 0 ? `修改套組：${p.name}` : "新增套組";
   $("#pName").value = p.name || ""; $("#pAlias").value = p.alias || ""; $("#pContent").value = p.content || "";
   $("#pPrice").value = Engine.toPrice(p.price) ?? "";
@@ -2609,33 +2678,33 @@ $("#pScope").addEventListener("change", pkgPreview);
 $("#pContent").addEventListener("input", () => { suggestFor($("#pContent"), $("#pSuggest"), () => { $("#pContent").dispatchEvent(new Event("input")); }); pkgPreview(); });
 $("#pSumBtn").onclick = () => { if ($("#pSumBtn").dataset.sum !== "") { $("#pPrice").value = $("#pSumBtn").dataset.sum; pkgPreview(); } };
 $("#pkgSaveBtn").onclick = async () => {
-  const d = pkgDraft(), scope = $("#pScope").value;
+  const d = pkgDraft();
   if (!d.name && !d.alias) { alertBox("請填寫套組名稱或簡稱"); return; }
   if (!d.content) { alertBox("請填寫醫令內容"); return; }
-  const keys = keysOf(d);
-  const same = listOf(scope).filter((p, i) => !(scope === pkgEdit.scope && i === pkgEdit.index));
-  const dup = same.find(p => keysOf(p).some(k => keys.includes(k)));
-  if (dup) { alertBox(`簡稱或名稱和${scope ? "這個方案裡" : "共用"}的套組「${dup.name}」重複了，請換一個。`); return; }
+  const keys = keysOf(d), now = pkgTarget(clone(reference));
+  if (!now) { alertBox(CHANGED); return; }
+  const dups = now.list.filter((p, i) => i !== now.i && keysOf(p).some(k => keys.includes(k)));
+  const dup = dups.find(p => !!p.fixed === !!d.fixed);
+  if (dup) { alertBox(`簡稱或名稱和${d.fixed ? "固定" : "常動用"}套組「${dup.name}」重複了，請換一個。`); return; }
+  if (dups.length && !await confirmBox(`${d.fixed ? "常動用" : "固定"}套組裡也有同名的「${dups[0].name}」，輸入時會以常動用的為準。\n仍要儲存嗎？`, "仍要儲存", false)) return;
   const c = pkgPreview();
   if (c.errs.length && !await confirmBox("這個套組有問題：\n" + c.errs.join("\n") + "\n\n仍要儲存嗎？", "仍要儲存", false)) return;
-  const rec = { name: d.name, alias: d.alias, content: d.content, price: d.price === "" ? "" : Number(d.price) };
-  const next = clone(reference);
-  const listIn = s => s ? next.plans.find(p => p.id === s).packages : next.packages;
-  if (pkgEdit.index >= 0 && pkgEdit.scope === scope) listIn(scope)[pkgEdit.index] = rec;
-  else { if (pkgEdit.index >= 0) listIn(pkgEdit.scope).splice(pkgEdit.index, 1); listIn(scope).push(rec); }
+  const next = clone(reference), t = pkgTarget(next);
+  if (!t) { alertBox(CHANGED); return; }
+  if (t.i >= 0) t.list[t.i] = d; else t.list.push(d);
   $("#pkgSaveBtn").disabled = true;
-  if (await commitSetup(next, pkgEdit.index >= 0 ? "套組已更新" : "已新增套組")) $("#pkgModal").classList.add("hidden");
+  if (await commitSetup(next, (t.i >= 0 ? "套組已更新" : "已新增套組") + `（${pkgEdit.plan === DEF ? "新方案預設" : "只有「" + planName(pkgEdit.plan) + "」"}）`)) $("#pkgModal").classList.add("hidden");
   $("#pkgSaveBtn").disabled = false;
 };
 $("#pkgDelBtn").onclick = async () => {
-  const p = listOf(pkgEdit.scope)[pkgEdit.index];
-  const mine = keysOf(p);
-  const used = Engine.effectivePackages(reference, pkgEdit.scope || viewPlan).filter(q => q !== p &&
+  const p = pkgEdit.orig, mine = keysOf(p);
+  const used = Engine.effectivePackages(reference, pkgEdit.plan).filter(q => pkgKey(q) !== pkgKey(p) &&
     Engine.splitList(q.content).map(Engine.nt).some(k => mine.includes(k)));
   const extra = used.length ? `\n\n注意：套組 ${used.map(q => "「" + q.name + "」").join("、")} 的內容有用到它，刪除後那些套組會出現錯誤。` : "";
-  if (!await confirmBox(`確定刪除套組「${p.name}」？${extra}`, "刪除")) return;
-  const next = clone(reference);
-  (pkgEdit.scope ? next.plans.find(x => x.id === pkgEdit.scope).packages : next.packages).splice(pkgEdit.index, 1);
+  if (!await confirmBox(`確定從${pkWhere(pkgEdit.plan)}刪除套組「${p.name}」？\n${pkgEdit.plan === DEF ? "已經有的" : "其他"}方案不受影響。${extra}`, "刪除")) return;
+  const next = clone(reference), t = pkgTarget(next);
+  if (!t) { alertBox(CHANGED); return; }
+  t.list.splice(t.i, 1);
   if (await commitSetup(next, "已刪除套組")) $("#pkgModal").classList.add("hidden");
 };
 
@@ -2769,7 +2838,7 @@ document.addEventListener("click", e => {
   if (e.target.closest("input,select,button,a")) return;
   if (tr.dataset.id) editRow(tr.dataset.id);
   else if (tr.dataset.serial) newAtSerial(Number(tr.dataset.serial));
-  else if (tr.dataset.dbrow !== undefined) { const i = Number(tr.dataset.dbrow); dbPart === "packages" ? openPkg(i, tr.dataset.scope || "") : openRec(i); }
+  else if (tr.dataset.dbrow !== undefined) { const i = Number(tr.dataset.dbrow); dbPart === "packages" ? openPkg(i, viewPlan) : openRec(i); }
 });
 
 // ---------- 設定
