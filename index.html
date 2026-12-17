@@ -147,6 +147,7 @@
   .sono { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
   .sono th, .sono td { text-align: center; padding: 6px 4px; }
   .sono th { position: sticky; top: 0; z-index: 1; background: var(--gridhead); }
+  .sono th:first-child, .sono th:last-child { width: 17%; }
   .sono td:first-child { font-weight: 700; }
   .sono td.on { background: #dcebff; color: var(--accent); font-weight: 700; border-left: 2px solid #fff; border-right: 2px solid #fff; }
   .skipnote { margin-top: 8px; font-size: 13px; color: var(--muted); }
@@ -632,7 +633,7 @@ const Engine = (() => {
     return list.filter(p => !p.fixed).concat(list.filter(p => p.fixed));
   }
   /** 超音波統計的部位（顯示的字，在單項醫令裡找的簡稱或名稱） */
-  const SONO = [["腹", ["腹", "腹超", "上腹"]], ["甲", ["甲", "甲超", "甲狀腺"]], ["骨", ["骨", "骨超", "骨盆腔(女)"]], ["乳", ["乳", "乳超", "乳房(女)"]], ["頸", ["頸", "頸超", "頸動脈"]]];
+  const SONO = [["腹", ["腹", "腹超", "上腹"]], ["甲", ["甲", "甲超", "甲狀腺"]], ["前", ["前", "前超", "攝護腺(男)"]], ["骨", ["骨", "骨超", "骨盆腔(女)"]], ["乳", ["乳", "乳超", "乳房(女)"]], ["頸", ["頸", "頸超", "頸動脈"]]];
   function create(ref, planId) {
     const items = ref.items || [], packages = effectivePackages(ref, planId), fees = ref.fees || [];
     // 查詢索引：每個簡稱／名稱（整理後）→ 第一個符合的資料。只在建立時整理一次，之後每次查詢不用再逐筆整理比對
@@ -2405,7 +2406,7 @@ function buildWorkbook() {
   return Xlsx.build([
     { name: "名單", rows: list, widths: [8, 24, 28, 28, 22, 30] },
     { name: "費用統計", rows: sum, widths: [18, 40, 8, 40, 24] },
-    { name: "超音波", rows: sono, widths: [14, 8, 8, 8, 8, 8, 10] },
+    { name: "超音波", rows: sono, widths: [14, 8, 8, 8, 8, 8, 8, 10] },
   ]);
 }
 $("#exportBtn").onclick = async () => {
