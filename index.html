@@ -251,6 +251,7 @@ window.onerror = function (m) {
 <header>
   <div class="bar">
     <span class="dot" id="dot" title="連線狀態"></span>
+    <span class="muted hidden" id="syncing" role="status" style="flex:none;font-size:13px">更新中…</span>
     <h1>巡檢醫令代碼轉換器</h1>
     <button class="pill" id="planBtn" title="切換方案">方案：未選擇</button>
     <button class="pill" id="staffBtn" title="輸入人員">未設定</button>
@@ -1671,7 +1672,7 @@ async function adminLogin() {
   renderAdmin(); renderPlanSettings(); renderDb();
   return true;
 }
-function adminLogout() { store.set("admin", "null"); if (viewSid) { viewSid = ""; version = ""; rawRows = []; recompute(); renderData(); poll(true); } toast("管理者已登出"); renderAdmin(); renderPlanSettings(); renderDb(); }
+function adminLogout() { store.set("admin", "null"); clearCache(); if (viewSid) { viewSid = ""; version = ""; rawRows = []; recompute(); renderData(); poll(true); } toast("管理者已登出"); renderAdmin(); renderPlanSettings(); renderDb(); }
 /** 只有擁有者能設定、變更或重設（忘記密碼）管理密碼 */
 async function setAdminPass(forgot) {
   if (!ownerFlag) { alertBox("只有擁有者可以設定管理密碼。"); return; }
@@ -1756,11 +1757,26 @@ function recompute() {
   rows.forEach(r => { if (cnt[r.serial] > 1) r.error = ["流水號重複，請把其中一筆改成別的號碼", r.error].filter(Boolean).join("\n"); });
 }
 function renderData() { renderLists(); renderStats(); renderTubes(); renderFee(); serialHint(); renderHeader(); if (curTab === "set") renderPlanSettings(); }
+/* 這台裝置今天進過場次：把最近一次的資料留在這台裝置，下次打開先顯示，背景再更新。
+ * 只留當天的；通行碼失效、場次密碼變更或管理者登出時清掉。更新完成前，會改到舊資料的操作先擋住 */
+let early = false, cachedView = false;
+const clearCache = () => store.set("cache", "");
+function readCache() {
+  try { const c = JSON.parse(store.get("cache", "") || "null"); if (c && c.day === today() && c.ref && authCreds().length) return c; } catch (e) {}
+  clearCache(); return null;
+}
+function saveCache() {
+  if (!gas || !loaded || !currentPlan || viewSid || !canAccess(currentPlan)) return;
+  const ref = Object.assign({}, reference); delete ref.adminHint;
+  store.set("cache", JSON.stringify({ day: today(), ref, pd: currentPlan + "|" + curSid(), rows: version ? rawRows.filter(r => !pendingRows.has(r.id)) : [], checks: version ? [...checks.values()] : [] }));
+}
+function setCached(on) { cachedView = on; $("#syncing").classList.toggle("hidden", !on); }
+function notSynced() { if (cachedView) toast("正在更新最新資料，請等 1～2 秒再按一次"); return cachedView; }
 let polling = false, pollTimer = null, pollFail = 0;
 let pollAgain = false;
 async function poll(force) {
   if (polling) { if (force) pollAgain = true; return; }
-  if (!currentPlan || !loaded) return;
+  if (!currentPlan || !(loaded || early)) return;
   polling = true; clearTimeout(pollTimer);
   let lost = false;
   try {
@@ -1770,19 +1786,19 @@ async function poll(force) {
     else if (j.refVersion !== undefined) refVersion = j.refVersion;
     if (!planById(currentPlan) || !canAccess(currentPlan)) lost = true;
     else if (j.changed) {
-      version = j.version; rawRows = j.rows || [];
+      version = j.version; rawRows = j.rows || []; setCached(false);
       // 還在背景送出的資料留在畫面上
       for (const p of pendingRows.values()) if (p.plan === currentPlan && p.sid === curSid()) rawRows = rawRows.filter(x => x.id !== p.id).concat(p);
       checks = new Map((j.checks || []).filter(c => c.checked || c.count > 0 || c.count < 0).map(c => [c.serial + "|" + c.color, c]));
       applyPendingChecks();
       recompute();
       if (editing && !rows.find(r => r.id === editing)) { toast("您正在編輯的資料已被其他人刪除"); resetForm(); }
-      renderData();
+      renderData(); saveCache();
     }
     pollFail = 0;
   } catch (e) { $("#dot").className = "dot off"; pollFail++; }
   polling = false;
-  if (lost) { toast("這個方案已被刪除或密碼已變更，請重新選擇"); currentPlan = ""; store.set("plan", ""); rawRows = []; recompute(); renderData(); openStart(true); return; }
+  if (lost) { clearCache(); toast("這個方案已被刪除或密碼已變更，請重新選擇"); currentPlan = ""; store.set("plan", ""); rawRows = []; recompute(); renderData(); openStart(true); return; }
   if (pollAgain) { pollAgain = false; return poll(true); }
   // 連線出問題時逐步拉長間隔（最多 30 秒），避免一直重試；恢復後回到 3.5 秒
   const wait = pollFail ? Math.min(30000, 3500 * 2 ** Math.min(pollFail, 4)) : 3500;
@@ -1794,7 +1810,7 @@ async function loadRef(quiet, got) {
   try {
     reference = normRef(got || await Backend.call("getReference"));
     rebuild();
-    renderBulkFee(); renderDb(); suggest(); recompute(); renderData(); preview(); renderAdmin();
+    renderBulkFee(); renderDb(); suggest(); recompute(); renderData(); preview(); renderAdmin(); saveCache();
   } catch (e) { if (!quiet) toast("資料庫載入失敗：" + e.message); }
 }
 
@@ -2062,6 +2078,7 @@ $("#saveBtn").onclick = async () => {
     $("#fItems").focus(); return;
   }
   const c = engine.computeRow(d.items, d.subsidy, d.fee_type, d.amount_override);
+  if (editing && notSynced()) return;
   const wasEditing = editing;
   // 這一場的名單已經同步過：先放進畫面、清空表單，馬上可以輸入下一筆；資料在背景送到伺服器
   if (version) {
@@ -2100,6 +2117,7 @@ $("#saveBtn").onclick = async () => {
   finally { $("#saveBtn").disabled = false; $("#saveBtn").textContent = editing ? "更新" : "儲存"; checkItems(false); }
 };
 $("#deleteBtn").onclick = async () => {
+  if (notSynced()) return;
   const r = rows.find(x => x.id === editing);
   if (r && pendingRows.has(r.id)) { toast("這一筆還在送出，請過幾秒再刪除"); return; }
   if (!r || !await confirmBox(`確定刪除 ${r.serial} 號（${r.items || "只有公費"}）？\n刪除後無法復原，名單上會留下空白的 ${r.serial} 號。`, "刪除")) return;
@@ -2224,6 +2242,7 @@ function renderTubes() {
 }
 /** 每點一次多找到一支；找齊後再點一次歸零 */
 async function toggleCheck(serial, ck, n) {
+  if (notSynced()) return;
   const key = serial + "|" + ck;
   let next;
   if (skipMode) next = isSkip(serial, ck) ? 0 : -1;
@@ -2327,6 +2346,7 @@ function buildWorkbook() {
   ]);
 }
 $("#exportBtn").onclick = async () => {
+  if (notSynced()) return;
   const blob = buildWorkbook();
   const d = new Date(), p = n => String(n).padStart(2, "0");
   const pn = planName().replace(/[^\p{L}\p{N} _.-]/gu, "").trim() || "名單";
@@ -2460,6 +2480,7 @@ $("#planSel").addEventListener("change", () => { viewPlan = $("#planSel").value;
 
 /** 存資料庫變更（單項、套組、方案、費用、試管種類） */
 async function commitSetup(next, msg) {
+  if (gas && !loaded) { alertBox("資料庫還在更新，請等 1～2 秒再存一次。"); return false; }
   const starts = new Set((next.plans || []).filter(p => p.__start).map(p => p.id));   // 這次是「開新場次」的方案
   next = normRef(next);
   try {
@@ -2822,6 +2843,7 @@ $("#bulkSubBtn").onclick = () => { const v = $("#bulkSub").value.trim(); if (!v)
 $("#bulkSubClear").onclick = () => bulk("subsidy", "", "補助清空");
 $("#feeUndoBtn").onclick = async () => { if (await confirmBox(`放棄 ${feeDirty.size} 筆尚未儲存的變更？`, "放棄變更")) { feeDirty.clear(); renderFee(true); } };
 $("#feeSaveBtn").onclick = async () => {
+  if (notSynced()) return;
   const list = [];
   for (const [id, d] of feeDirty) {
     const r = rows.find(x => x.id === id); if (!r) continue;
@@ -2867,6 +2889,7 @@ document.addEventListener("click", e => {
 $("#minRows").value = minRows();
 $("#minRows").addEventListener("change", () => { store.set("minRows", String(Math.max(0, parseInt($("#minRows").value, 10) || 0))); $("#minRows").value = minRows(); renderLists(); });
 $("#newSessionBtn").onclick = async () => {
+  if (notSynced()) return;
   if (!rows.length) { toast("這個方案的名單是空的"); return; }
   if (!await confirmBox(`確定清空「${planName()}」這一場的 ${rows.length} 筆名單和試管核對？\n（會先自動備份；其他方案、其他場次不受影響）`, "清空")) return;
   try { const name = await Backend.call("clearPlan", currentPlan, planName(), curSid()); alertBox("已清空。\n備份：" + (name || "無")); resetForm(); poll(true); }
@@ -2889,6 +2912,7 @@ async function staffGate() {
         continue;
       }
       if (who.staff) { await loadRef(true, ref); if (typed) toast("通行碼正確，這台裝置之後不用再輸入"); return true; }
+      clearCache(); if (early) $("#boot").style.display = "";
       if (who.noCode) { await alertBox("擁有者還沒有設定員工通行碼，暫時不能使用。"); return false; }
       if (typed) { typed = false; store.set("staffc", ""); await alertBox("員工通行碼不對，請再試一次。"); }
     }
@@ -2920,9 +2944,31 @@ async function changeStaffCode() {
   if (gas) {
     ownerFlag = false;
     // 今天已經進過場次的裝置等資料讀好直接進去；其他裝置先打開開始視窗，邊載入邊輸入
-    const u = unlocked()[currentPlan], direct = staff() && currentPlan && ((u && u.day === today()) || adminSaved());
+    const c = readCache();
+    if (c) {
+      reference = normRef(c.ref); rebuild();
+      early = !!(staff() && currentPlan && canAccess(currentPlan));
+      if (!early) { reference = normRef(SEED_REF); rebuild(); }
+    }
+    if (early) {
+      // 先用上次的資料打開；同一次連線把通行碼、資料庫、名單一起更新
+      if (c.pd === currentPlan + "|" + curSid()) { rawRows = c.rows || []; checks = new Map((c.checks || []).map(k => [k.serial + "|" + k.color, k])); }
+      setCached(true); viewPlan = currentPlan;
+      renderBulkFee(); renderDb(); recompute(); renderData(); renderAdmin(); resetForm();
+      bootDone(); poll(true);
+    }
+    const pd0 = currentPlan + "|" + curSid();
+    const u = unlocked()[currentPlan], direct = early || staff() && currentPlan && ((u && u.day === today()) || adminSaved());
     if (!direct && authCreds().length) { openStart(true); bootDone(); }
     if (!await staffGate()) { bootDone(); return; }
+    if (early) {
+      loadedNow(); bootDone();
+      if (!currentPlan) return;
+      if (!canAccess(currentPlan)) { clearCache(); setCached(false); toast("這個方案已被刪除或密碼已變更，請重新選擇"); currentPlan = ""; store.set("plan", ""); rawRows = []; recompute(); renderData(); openStart(true); return; }
+      if (pd0 !== currentPlan + "|" + curSid()) { version = ""; rawRows = []; checks = new Map(); recompute(); renderData(); }
+      if (version) saveCache(); else poll(true);
+      return;
+    }
   }   // Google 版：管理密碼由擁有者在 Apps Script 裡設定
   else if (Backend.kind === "local" && !(window.claude && window.claude.use)) ownerFlag = true;   // 單機測試時視為擁有者
   $("#demoNote").textContent = Backend.kind === "gas"
@@ -2931,7 +2977,7 @@ async function changeStaffCode() {
     ? "預覽版：資料存在 Claude，登入同一帳號的裝置會同步。正式版會改存 Google 試算表。"
     : "預覽版：目前連不到 Claude 資料庫，資料只存在這台裝置的瀏覽器。";
   if (!gas) await loadRef(true);
-  loadedNow();
+  loadedNow(); saveCache();
   renderAdmin();
   resetForm();
   bootDone();
