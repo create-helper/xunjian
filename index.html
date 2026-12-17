@@ -589,17 +589,25 @@ const Engine = (() => {
     return isNaN(n) ? null : n;
   }
 
+  /** 常動用套組的排列順序（比對簡稱或名稱）；不在裡面的排在後面，照原本的順序 */
+  const OFTEN = ["A", "B", "C", "全", "男癌", "女癌", "全男癌", "全女癌", "男超", "女超"];
+  const pkgKeys = p => splitList(p.alias).concat(p.name ? [p.name] : []).map(nt);
+  const oftenRank = p => { const ks = pkgKeys(p), i = OFTEN.findIndex(k => ks.includes(nt(k))); return i < 0 ? OFTEN.length : i; };
+  /** 範本分成兩邊：上面列出的放常動用，其他放固定（方案已經有同名的常動用套組時，範本那個留在固定） */
+  const fromTemplate = (ref, has) => {
+    const taken = new Set(has.flatMap(pkgKeys));
+    return (ref.packages || []).map(p => oftenRank(p) < OFTEN.length && !pkgKeys(p).some(k => taken.has(k)) ? p : Object.assign({}, p, { fixed: 1 }));
+  };
   /** 每個方案有自己的一份套組：固定套組（fixed: 1）和常動用套組，改了不會影響別的方案。
    *  以前的「共用套組」（ref.packages）只當作範本、不再修改：還沒改過固定套組的方案直接讀範本，第一次修改時才複製成自己的一份 */
   function ownPackages(ref, plan) {
-    if (!plan.own && !(plan.packages || []).some(p => p.fixed))
-      plan.packages = (plan.packages || []).concat((ref.packages || []).map(p => Object.assign({}, p, { fixed: 1 })));
+    if (!plan.own && !(plan.packages || []).some(p => p.fixed)) plan.packages = (plan.packages || []).concat(fromTemplate(ref, plan.packages || []));
     plan.own = true;
     return plan;
   }
-  /** 新方案預設套組：另外存一份（ref.defaults），改了只影響之後建立的新方案；還沒設定過就用原本的固定套組 */
+  /** 新方案預設套組：另外存一份（ref.defaults），改了只影響之後建立的新方案；還沒設定過就用原本的共用套組 */
   const DEF = "__def";
-  const defaultsOf = ref => ref.defaults || (ref.packages || []).map(p => Object.assign({}, p, { fixed: 1 }));
+  const defaultsOf = ref => ref.defaults || fromTemplate(ref, []);
   /** 實際使用的套組：常動用的優先，再來是固定的 */
   function effectivePackages(ref, planId) {
     const plan = planId === DEF ? { packages: defaultsOf(ref), own: true } : (ref.plans || []).find(p => p.id === planId);
@@ -869,7 +877,7 @@ const Engine = (() => {
     }
     return { NO_SELF, isNoSelf, computeRow, feeOrder, feeLabel, summary, keywords, fees, packages, convertItems, checkPackage };
   }
-  return { create, effectivePackages, ownPackages, DEF, defaultsOf, normalizeInput, nt, splitList, toPrice };
+  return { create, effectivePackages, ownPackages, oftenRank, DEF, defaultsOf, normalizeInput, nt, splitList, toPrice };
 })();
 
 /* =====================================================================
@@ -2396,6 +2404,7 @@ const pkgsOf = id => { if (id === DEF) return clone(Engine.defaultsOf(reference)
 function pkgRowsHtml(list, fixed, q) {
   const eng = Engine.create(reference, viewPlan), often = new Set(list.filter(p => !p.fixed).flatMap(keysOf));
   return list.map((p, i) => ({ p, i })).filter(({ p }) => !!p.fixed === fixed)
+    .sort((a, b) => fixed ? 0 : Engine.oftenRank(a.p) - Engine.oftenRank(b.p))
     .filter(({ p }) => !q || [p.name, p.alias, p.content].join(" ").toUpperCase().includes(q))
     .map(({ p, i }) => {
       const c = eng.checkPackage(p);
