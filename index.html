@@ -380,8 +380,8 @@ window.onerror = function (m) {
   <section id="tab-db" class="hidden">
     <div class="card">
       <div class="subnav" id="dbNav">
-        <button class="chip sel" data-db="items">單項醫令</button>
-        <button class="chip" data-db="packages">套組</button>
+        <button class="chip sel" data-db="packages">套組</button>
+        <button class="chip" data-db="items">單項醫令</button>
         <button class="chip" data-db="fees">費用種類</button>
         <button class="chip" data-db="tubeTypes">試管種類</button>
       </div>
@@ -1639,6 +1639,7 @@ function switchPlan(id) {
   const changed = id !== currentPlan || !!viewSid;
   currentPlan = id; store.set("plan", currentPlan); viewSid = "";
   if (changed) { version = ""; rawRows = []; checks = new Map(); feeDirty.clear(); feeSel.clear(); viewPlan = currentPlan; rebuild(); renderBulkFee(); renderDb(); recompute(); resetForm(); renderData(); }
+  else if (viewPlan !== id) { viewPlan = id; renderDb(); }
   renderHeader();
 }
 $("#sCancel").onclick = () => $("#startModal").classList.add("hidden");
@@ -2381,7 +2382,7 @@ const SCHEMA = {
     fields: [{ k: "name", l: "試管種類名稱" }, { k: "color", l: "顏色（參考用）" }],
     required: ["name"], note: "在「單項醫令」裡設定每個項目用哪種試管。" },
 };
-let dbPart = "items";
+let dbPart = "packages";
 document.querySelectorAll("#dbNav [data-db]").forEach(b => b.onclick = () => {
   dbPart = b.dataset.db;
   document.querySelectorAll("#dbNav [data-db]").forEach(x => x.classList.toggle("sel", x === b));
@@ -2936,7 +2937,7 @@ async function changeStaffCode() {
   bootDone();
   const opened = !$("#startModal").classList.contains("hidden");
   // 今天已經進入過這個場次（而且有名字）就直接進去，不再問
-  if (staff() && currentPlan && canAccess(currentPlan) && !(opened && $("#sPass").value)) { $("#startModal").classList.add("hidden"); rebuild(); renderBulkFee(); renderDb(); recompute(); renderData(); poll(true); }
+  if (staff() && currentPlan && canAccess(currentPlan) && !(opened && $("#sPass").value)) { $("#startModal").classList.add("hidden"); viewPlan = currentPlan; rebuild(); renderBulkFee(); renderDb(); recompute(); renderData(); poll(true); }
   else if (opened) renderStart();   // 已經在輸入了：不要清掉
   else openStart(true);
 })();
