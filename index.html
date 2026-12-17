@@ -5,7 +5,7 @@
 <base target="_top">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>巡檢醫令代碼轉換器</title>
-<meta name="claude:search" content="巡檢醫令代碼轉換器：選擇方案後輸入流水號與檢驗項目簡稱，自動轉換成醫令代碼、計算金額與費用醫令。名單以 Excel 樣式依流水號排列並可匯出，試管頁可依顏色統計數量並逐號打勾核對，資料庫頁可查看與編輯單項醫令、套組、費用種類與試管種類。適合手機操作。">
+<meta name="claude:search" content="巡檢醫令代碼轉換器：選擇方案後輸入流水號與檢驗項目簡稱，自動轉換成醫令代碼、計算金額與費用醫令。名單以 Excel 樣式依流水號排列並可匯出，統計頁可依試管顏色統計數量並逐號打勾核對、列出每個流水號要做的超音波部位，資料庫頁可查看與編輯單項醫令、套組、費用種類與試管種類。適合手機操作。">
 <link rel="preconnect" href="https://script.google.com" crossorigin>
 <link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <style>
@@ -142,6 +142,13 @@
   #tubeLeft.done { color: var(--ok); }
   .tbar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 8px; }
   .tbar i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .2s; }
+  /* 超音波：一個流水號一列、一個部位一欄 */
+  .sonowrap { max-height: calc(100vh - 250px); min-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; max-width: 560px; }
+  .sono { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+  .sono th, .sono td { text-align: center; padding: 6px 4px; }
+  .sono th { position: sticky; top: 0; z-index: 1; background: var(--gridhead); }
+  .sono td:first-child { font-weight: 700; }
+  .sono td.on { background: #dcebff; color: var(--accent); font-weight: 700; border-left: 2px solid #fff; border-right: 2px solid #fff; }
   .skipnote { margin-top: 8px; font-size: 13px; color: var(--muted); }
   .planlist { display: grid; gap: 6px; margin-top: 4px; max-height: 40vh; overflow: auto; }
   .planbtn { text-align: left; border: 1px solid var(--line); background: #fff; border-radius: 10px; padding: 10px 12px; font: inherit; cursor: pointer; display: flex; gap: 8px; color: var(--ink); }
@@ -260,7 +267,7 @@ window.onerror = function (m) {
     <button data-tab="input" class="active">輸入</button>
     <button data-tab="list">名單<span id="count"></span></button>
     <button data-tab="fee">費用<span id="feeDot"></span></button>
-    <button data-tab="tube">試管</button>
+    <button data-tab="tube">統計</button>
     <button data-tab="db">資料庫</button>
     <button data-tab="set">設定</button>
   </nav>
@@ -360,9 +367,18 @@ window.onerror = function (m) {
     </div>
   </section>
 
-  <!-- 試管核對 -->
+  <!-- 統計：試管核對、超音波 -->
   <section id="tab-tube" class="hidden">
-    <div class="card">
+    <div class="subnav" id="statNav">
+      <button class="chip sel" type="button" data-stat="tube">試管</button>
+      <button class="chip" type="button" data-stat="sono">超音波</button>
+    </div>
+    <div class="card hidden" id="sonoCard">
+      <div class="chips" id="sonoSeg" style="margin:0 0 10px"></div>
+      <div id="sonoList"></div>
+      <p class="muted" style="margin-bottom:0">依流水號排列，套組裡包含的超音波也會算進來。點上面的部位，只看要做那個部位的人；再點一次看全部。</p>
+    </div>
+    <div class="card" id="tubeCard">
       <div id="tubeProgBox" class="tprog hidden">
         <div class="tprogtxt"><b id="tubeProg"></b><span id="tubeLeft"></span></div>
         <div class="tbar"><i id="tubeBar"></i></div>
@@ -615,6 +631,8 @@ const Engine = (() => {
     const list = ownPackages(ref, Object.assign({}, plan || { packages: [] })).packages;
     return list.filter(p => !p.fixed).concat(list.filter(p => p.fixed));
   }
+  /** 超音波統計的部位（顯示的字，在單項醫令裡找的簡稱或名稱） */
+  const SONO = [["腹", ["腹", "腹超", "上腹"]], ["甲", ["甲", "甲超", "甲狀腺"]], ["骨", ["骨", "骨超", "骨盆腔(女)"]], ["乳", ["乳", "乳超", "乳房(女)"]], ["頸", ["頸", "頸超", "頸動脈"]]];
   function create(ref, planId) {
     const items = ref.items || [], packages = effectivePackages(ref, planId), fees = ref.fees || [];
     // 查詢索引：每個簡稱／名稱（整理後）→ 第一個符合的資料。只在建立時整理一次，之後每次查詢不用再逐筆整理比對
@@ -663,15 +681,34 @@ const Engine = (() => {
       if (r) return toPrice(r.price);
       return null;
     }
-    /** 一個關鍵字（單項或套組）展開後，需要試管的單項 */
-    function tubeLeaves(kw, path, out) {
+    /** 一個關鍵字（單項或套組）展開後的全部單項 */
+    function leavesOf(kw, path, out) {
       const cur = nt(kw);
       if (!cur) return;
       const it = findItemAny(cur);
-      if (it) { if (String(it.tube || "").trim()) out.push(it); return; }
+      if (it) { out.push(it); return; }
       const pkg = findPackage(cur);
       if (!pkg || path.includes(cur)) return;
-      for (const sub of splitList(pkg.content)) tubeLeaves(sub, path.concat(cur), out);
+      for (const sub of splitList(pkg.content)) leavesOf(sub, path.concat(cur), out);
+    }
+    /** 超音波部位：先用簡稱／名稱在單項裡找到醫令代碼，代碼相同的單項都算同一個部位 */
+    const sonoCodes = SONO.map(([, keys]) => new Set(keys.flatMap(k => { const it = findItem(k); return it ? splitList(it.code).map(nt) : []; })));
+    /** 依流水號列出要做超音波的人：{ parts: [{part, n}], list: [{serial, parts}], total（部位合計） } */
+    function sono(rows) {
+      const m = new Map();
+      for (const r of rows) {
+        const leaves = [];
+        for (const kw of splitList(r.items)) leavesOf(kw, [], leaves);
+        const codes = leaves.flatMap(it => splitList(it.code).map(nt));
+        SONO.forEach(([part], i) => {
+          if (!codes.some(c => sonoCodes[i].has(c))) return;
+          const k = Number(r.serial);
+          if (!m.has(k)) m.set(k, new Set());
+          m.get(k).add(part);
+        });
+      }
+      const list = [...m].sort((a, b) => a[0] - b[0]).map(([serial, set]) => ({ serial, parts: SONO.map(x => x[0]).filter(p => set.has(p)) }));
+      return { list, parts: SONO.map(([part]) => ({ part, n: list.filter(x => x.parts.includes(part)).length })), total: list.reduce((a, x) => a + x.parts.length, 0) };
     }
     /** 試管分組：顏色含「多黃」的都歸到「多黃」（無黃管方案多黃除外） */
     const MERGE_COLOR = "無黃管方案多黃", MERGE_TYPE = "血清黃";
@@ -680,11 +717,11 @@ const Engine = (() => {
      *  同一個人同一個單項只算一次；無黃管方案多黃裡的「血清黃」併成一支；其他都不併管，有幾支算幾支 */
     function tubesForInput(text) {
       const leaves = [];
-      for (const kw of splitList(text)) tubeLeaves(kw, [], leaves);
+      for (const kw of splitList(text)) leavesOf(kw, [], leaves);
       const seen = new Set(), colors = new Map();
       const merged = new Set();
       for (const it of leaves) {
-        if (seen.has(it)) continue;
+        if (seen.has(it) || !String(it.tube || "").trim()) continue;
         seen.add(it);
         const color = tubeGroup(it.tube), ck = nt(color);
         let type = String(it.tube_type || "").trim();
@@ -876,7 +913,7 @@ const Engine = (() => {
       }
       return { codes: dedupe(codes.join(",")), errs, warns, sum: sumOk ? sum : null };
     }
-    return { NO_SELF, isNoSelf, computeRow, feeOrder, feeLabel, summary, keywords, fees, packages, convertItems, checkPackage };
+    return { NO_SELF, isNoSelf, computeRow, feeOrder, feeLabel, summary, sono, keywords, fees, packages, convertItems, checkPackage };
   }
   return { create, effectivePackages, ownPackages, oftenRank, DEF, defaultsOf, normalizeInput, nt, splitList, toPrice };
 })();
@@ -1756,7 +1793,7 @@ function recompute() {
   const cnt = {}; rows.forEach(r => cnt[r.serial] = (cnt[r.serial] || 0) + 1);
   rows.forEach(r => { if (cnt[r.serial] > 1) r.error = ["流水號重複，請把其中一筆改成別的號碼", r.error].filter(Boolean).join("\n"); });
 }
-function renderData() { renderLists(); renderStats(); renderTubes(); renderFee(); serialHint(); renderHeader(); if (curTab === "set") renderPlanSettings(); }
+function renderData() { renderLists(); renderStats(); renderTubes(); renderSono(); renderFee(); serialHint(); renderHeader(); if (curTab === "set") renderPlanSettings(); }
 /* 這台裝置今天進過場次：把最近一次的資料留在這台裝置，下次打開先顯示，背景再更新。
  * 只留當天的；通行碼失效、場次密碼變更或管理者登出時清掉。更新完成前，會改到舊資料的操作先擋住 */
 let early = false, cachedView = false;
@@ -2265,6 +2302,27 @@ $("#tubeAllBtn").onclick = () => {
   renderTubes();
 };
 
+// ---------- 超音波
+let sonoPart = "";   // 只看哪個部位（空白 = 全部）
+function showStat(name) {
+  document.querySelectorAll("#statNav [data-stat]").forEach(b => b.classList.toggle("sel", b.dataset.stat === name));
+  $("#tubeCard").classList.toggle("hidden", name !== "tube"); $("#sonoCard").classList.toggle("hidden", name !== "sono");
+}
+document.querySelectorAll("#statNav [data-stat]").forEach(b => b.onclick = () => { store.set("statView", b.dataset.stat); showStat(b.dataset.stat); });
+showStat(store.get("statView", "tube") === "sono" ? "sono" : "tube");
+function renderSono() {
+  const s = engine.sono(rows), list = s.list.filter(x => !sonoPart || x.parts.includes(sonoPart));
+  $("#sonoSeg").innerHTML = [["", "全部", s.list.length], ...s.parts.map(p => [p.part, p.part, p.n])]
+    .map(([k, label, n]) => `<button type="button" class="chip${k === sonoPart ? " sel" : ""}" data-sono="${k}" aria-pressed="${k === sonoPart}">${label} <b>${n}</b> 人</button>`).join("");
+  const wrap = $("#sonoList .sonowrap"), top = wrap ? wrap.scrollTop : 0;
+  $("#sonoList").innerHTML = list.length
+    ? `<div class="sonowrap"><table class="sono"><thead><tr><th>流水號</th>${s.parts.map(p => `<th>${p.part}</th>`).join("")}<th>部位數</th></tr></thead><tbody>${list.map(x =>
+      `<tr><td>${x.serial}</td>${s.parts.map(p => x.parts.includes(p.part) ? `<td class="on">${p.part}</td>` : "<td></td>").join("")}<td>${x.parts.length}</td></tr>`).join("")}</tbody></table></div>`
+    : `<p class="muted">${sonoPart ? `目前沒有人要做「${sonoPart}」` : "目前沒有超音波的項目"}</p>`;
+  if (top && list.length) $("#sonoList .sonowrap").scrollTop = top;
+}
+$("#sonoSeg").addEventListener("click", e => { const b = e.target.closest("[data-sono]"); if (b) { sonoPart = sonoPart === b.dataset.sono ? "" : b.dataset.sono; renderSono(); } });
+
 // ---------- 統計
 /** 金額預估：不管有沒有選費用種類，先把每筆金額加總 */
 function estimate() {
@@ -2340,9 +2398,14 @@ function buildWorkbook() {
     const keep = t.serials.filter(x => !isSkip(x.serial, t.key)).map(x => x.serial + (x.n > 1 ? `(${x.n})` : "")).join("、");
     sum.push([t.color, keep, need, t.types.map(y => (y.type || "未設定種類") + "×" + y.count).join("、"), skipped.map(x => x.serial).join("、")]);
   }
+  const so = engine.sono(rows), H = v => ({ v, s: 1 });
+  const sono = [["流水號", ...so.parts.map(p => p.part), "部位數"].map(H),
+    ...so.list.map(x => [x.serial, ...so.parts.map(p => x.parts.includes(p.part) ? p.part : ""), x.parts.length]),
+    [`合計 ${so.list.length} 人`, ...so.parts.map(p => p.n), so.total].map(H)];
   return Xlsx.build([
     { name: "名單", rows: list, widths: [8, 24, 28, 28, 22, 30] },
     { name: "費用統計", rows: sum, widths: [18, 40, 8, 40, 24] },
+    { name: "超音波", rows: sono, widths: [14, 8, 8, 8, 8, 8, 10] },
   ]);
 }
 $("#exportBtn").onclick = async () => {
