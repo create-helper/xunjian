@@ -6,6 +6,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>巡檢醫令代碼轉換器</title>
 <meta name="claude:search" content="巡檢醫令代碼轉換器：選擇方案後輸入流水號與檢驗項目簡稱，自動轉換成醫令代碼、計算金額與費用醫令。名單以 Excel 樣式依流水號排列並可匯出，試管頁可依顏色統計數量並逐號打勾核對，資料庫頁可查看與編輯單項醫令、套組、費用種類與試管種類。適合手機操作。">
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <style>
   :root {
     --bg: #f4f6f8; --card: #fff; --ink: #1d2733; --muted: #6b7785; --line: #dde3ea;
@@ -1260,7 +1262,7 @@ function remoteIo(url) {
   async function flush() {
     const q = queue; queue = []; timer = null;
     // 只有「讀取」設等待上限：網路把連線卡住時才不會永遠等下去。寫入不中斷，避免其實已經存好卻顯示失敗
-    const ctl = new AbortController(), limit = !q.every(c => READ_OPS.includes(c.op)) ? 0 : q.every(c => c.op === "whoami") ? 25000 : 45000;
+    const ctl = new AbortController(), limit = !q.every(c => READ_OPS.includes(c.op)) ? 0 : q.some(c => c.op === "whoami") ? 25000 : 45000;
     let late = false;
     const guard = limit ? setTimeout(() => { late = true; ctl.abort(); }, limit) : null;
     try {
@@ -1425,12 +1427,21 @@ const canAccess = id => {
 };
 const accessiblePlans = () => reference.plans.filter(p => canAccess(p.id));
 
+// 資料庫讀好了沒：還在讀的時候開始視窗就先打開，可以先輸入名字和密碼，按「進入」時再等它
+let loaded = false, loadedNow;
+const whenLoaded = new Promise(r => loadedNow = () => { loaded = true; r(); });
+async function waitLoaded(btn) {
+  if (loaded) return;
+  const t = btn.textContent; btn.disabled = true; btn.textContent = "載入中…";
+  await whenLoaded;
+  btn.disabled = false; btn.textContent = t;
+}
 let startCounts = {}, pendingPass = "";
 function planBtns(list, counts) {
   return list.map(p => `<button type="button" class="planbtn ${p.id === currentPlan ? "sel" : ""}" data-plan="${esc(p.id)}"><span>${esc(p.name)}</span><small>${counts && p.id in counts ? counts[p.id] + " 筆" : planDay(p) === today() ? "今日" : ""}</small></button>`).join("");
 }
 function renderStart() {
-  const admin = isAdmin(), open = reference.plans.filter(p => !p.passHash);
+  const admin = isAdmin(), open = loaded ? reference.plans.filter(p => !p.passHash) : [];
   $("#sOpenBox").classList.toggle("hidden", admin || !open.length);
   $("#sOpen").innerHTML = planBtns(open);
   $("#sAdminBox").classList.toggle("hidden", !admin);
@@ -1499,6 +1510,7 @@ $("#sOk").onclick = async () => {
   if (!needName()) return;
   const pass = $("#sPass").value.trim();
   if (!pass) { toast("請輸入今日場次密碼"); $("#sPass").focus(); return; }
+  await waitLoaded($("#sOk"));
   // Google 版：伺服器直接找今天用這組密碼的場次，一次請求就好
   $("#sOk").disabled = true;
   let quick;
@@ -1622,7 +1634,7 @@ function switchPlan(id) {
   renderHeader();
 }
 $("#sCancel").onclick = () => $("#startModal").classList.add("hidden");
-$("#sAdmin").onclick = async () => { if (isAdmin()) adminLogout(); else await adminLogin(); renderStart(); if (isAdmin()) { try { startCounts = await Backend.call("planCounts"); } catch (e) {} renderStart(); } };
+$("#sAdmin").onclick = async () => { await waitLoaded($("#sAdmin")); if (isAdmin()) adminLogout(); else await adminLogin(); renderStart(); if (isAdmin()) { try { startCounts = await Backend.call("planCounts"); } catch (e) {} renderStart(); } };
 $("#planBtn").onclick = () => openStart(false);
 $("#staffBtn").onclick = () => openStart(false);
 $("#switchPlanBtn").onclick = () => openStart(false);
@@ -1739,7 +1751,7 @@ let polling = false, pollTimer = null, pollFail = 0;
 let pollAgain = false;
 async function poll(force) {
   if (polling) { if (force) pollAgain = true; return; }
-  if (!currentPlan) return;
+  if (!currentPlan || !loaded) return;
   polling = true; clearTimeout(pollTimer);
   let lost = false;
   try {
@@ -1769,9 +1781,9 @@ async function poll(force) {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
 
-async function loadRef(quiet) {
+async function loadRef(quiet, got) {
   try {
-    reference = normRef(await Backend.call("getReference"));
+    reference = normRef(got || await Backend.call("getReference"));
     rebuild();
     renderBulkFee(); renderDb(); suggest(); recompute(); renderData(); preview(); renderAdmin();
   } catch (e) { if (!quiet) toast("資料庫載入失敗：" + e.message); }
@@ -2852,26 +2864,28 @@ $("#newSessionBtn").onclick = async () => {
 };
 $("#reloadRefBtn").onclick = async () => { await loadRef(); toast("資料庫已重新載入"); };
 
-/** Google 版：這台裝置還沒有員工通行碼（或通行碼已經換了）就先問，通過後記住，不用每次輸入 */
+/** Google 版：確認員工通行碼，同時把資料庫一起讀回來（合併成一次請求）。
+ *  這台裝置還沒有通行碼就直接問，不用先連線；通過後記住，不用每次輸入 */
 async function staffGate() {
+  let typed = false;
   for (;;) {
-    let who;
-    try { who = await gas.whoami(); }
-    catch (e) {
-      await dialog("網頁打開了，但是連不到 Google 資料庫。\n（" + e.message + "）\n\n請先確認網路。如果其他網站都正常，可能是公司網路擋住了：\n1. 先改連手機熱點試試看\n2. 熱點可以用的話，請公司資訊人員開放\nscript.google.com\nscript.googleusercontent.com", { ok: "再試一次", cancel: null });
-      continue;
+    if (authCreds().length) {
+      let who, ref;
+      try {
+        [who, ref] = await Promise.all([gas.whoami(), Backend.call("getReference").catch(() => null)]);
+        if (who.staff && !ref) throw new Error("資料庫讀取失敗");
+      } catch (e) {
+        await dialog("網頁打開了，但是連不到 Google 資料庫。\n（" + e.message + "）\n\n請先確認網路。如果其他網站都正常，可能是公司網路擋住了：\n1. 先改連手機熱點試試看\n2. 熱點可以用的話，請公司資訊人員開放\nscript.google.com\nscript.googleusercontent.com", { ok: "再試一次", cancel: null });
+        continue;
+      }
+      if (who.staff) { await loadRef(true, ref); if (typed) toast("通行碼正確，這台裝置之後不用再輸入"); return true; }
+      if (who.noCode) { await alertBox("擁有者還沒有設定員工通行碼，暫時不能使用。"); return false; }
+      if (typed) { typed = false; store.set("staffc", ""); await alertBox("員工通行碼不對，請再試一次。"); }
     }
-    if (who.staff) return true;
-    if (who.noCode) { await alertBox("擁有者還沒有設定員工通行碼，暫時不能使用。"); return false; }
     const had = !!store.get("staffc", "");
     const code = await dialog((had ? "員工通行碼已經更換，" : "") + "請輸入員工通行碼（第一次在這台裝置使用時輸入一次）", { input: "", secret: true });
     if (code === null || !code.trim()) continue;
-    store.set("staffc", await rawHash("staff", code));
-    let ok;
-    try { ok = (await gas.whoami()).staff; } catch (e) { continue; }   // 斷線不是通行碼錯：回到上面重新連線
-    if (ok) { toast("通行碼正確，這台裝置之後不用再輸入"); return true; }
-    store.set("staffc", "");
-    await alertBox("員工通行碼不對，請再試一次。");
+    store.set("staffc", await rawHash("staff", code)); typed = true;
   }
 }
 /** 管理者更換員工通行碼（舊通行碼立刻失效，每台裝置要重新輸入） */
@@ -2893,19 +2907,28 @@ async function changeStaffCode() {
   await Promise.all([pickBackend(), pickDownloads(), (async () => {
     try { const u = window.claude && window.claude.use ? await window.claude.use("user") : null; ownerFlag = u ? !!(await u.isOwner()) : false; } catch (e) { ownerFlag = false; }
   })()]);
-  if (gas) { ownerFlag = false; if (!await staffGate()) { bootDone(); return; } }   // Google 版：管理密碼由擁有者在 Apps Script 裡設定
+  if (gas) {
+    ownerFlag = false;
+    // 今天已經進過場次的裝置等資料讀好直接進去；其他裝置先打開開始視窗，邊載入邊輸入
+    const u = unlocked()[currentPlan], direct = staff() && currentPlan && ((u && u.day === today()) || adminSaved());
+    if (!direct && authCreds().length) { openStart(true); bootDone(); }
+    if (!await staffGate()) { bootDone(); return; }
+  }   // Google 版：管理密碼由擁有者在 Apps Script 裡設定
   else if (Backend.kind === "local" && !(window.claude && window.claude.use)) ownerFlag = true;   // 單機測試時視為擁有者
   $("#demoNote").textContent = Backend.kind === "gas"
     ? "Google 版：資料存在擁有者的 Google 試算表，所有開啟這個網址的裝置會同步。"
     : Backend.kind === "db"
     ? "預覽版：資料存在 Claude，登入同一帳號的裝置會同步。正式版會改存 Google 試算表。"
     : "預覽版：目前連不到 Claude 資料庫，資料只存在這台裝置的瀏覽器。";
-  await loadRef(true);
+  if (!gas) await loadRef(true);
+  loadedNow();
   renderAdmin();
   resetForm();
   bootDone();
+  const opened = !$("#startModal").classList.contains("hidden");
   // 今天已經進入過這個場次（而且有名字）就直接進去，不再問
-  if (staff() && currentPlan && canAccess(currentPlan)) { rebuild(); renderBulkFee(); renderDb(); recompute(); renderData(); poll(true); }
+  if (staff() && currentPlan && canAccess(currentPlan) && !(opened && $("#sPass").value)) { $("#startModal").classList.add("hidden"); rebuild(); renderBulkFee(); renderDb(); recompute(); renderData(); poll(true); }
+  else if (opened) renderStart();   // 已經在輸入了：不要清掉
   else openStart(true);
 })();
 }
