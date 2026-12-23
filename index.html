@@ -380,6 +380,15 @@ window.onerror = function (m) {
       <p class="muted" style="margin-bottom:0">依流水號排列，套組裡包含的超音波也會算進來。點上面的部位，只看要做那個部位的人；再點一次看全部。</p>
     </div>
     <div class="card" id="tubeCard">
+      <div class="hidden" id="mergeBox">
+        <div class="toolbar" style="margin-bottom:8px">
+          <button class="btn small" type="button" id="mergeBack">← 回到單場</button>
+          <button class="btn small" type="button" id="mergeReload">重新整理</button>
+          <span class="muted" id="mergeTime" style="font-size:13px"></span>
+        </div>
+        <div id="mergeList"></div>
+      </div>
+      <div id="tubeSingle">
       <div id="tubeProgBox" class="tprog hidden">
         <div class="tprogtxt"><b id="tubeProg"></b><span id="tubeLeft"></span></div>
         <div class="tbar"><i id="tubeBar"></i></div>
@@ -388,9 +397,11 @@ window.onerror = function (m) {
         <label class="muted"><input type="checkbox" id="tubeUnchecked"> 只看未核對</label>
         <label class="muted"><input type="checkbox" id="tubeSkipMode"> 劃掉模式（已有黃管）</label>
         <button class="btn small" id="tubeAllBtn">全部展開</button>
+        <button class="btn small hidden" type="button" id="mergeBtn">合併今天所有場次</button>
       </div>
       <div id="tubeList"></div>
       <p class="muted" style="margin-bottom:0">點顏色可看數量和試管種類；點流水號一次代表找到一支：要兩支以上的會先變橘色（例如 1/2），找齊才變綠色；找齊後再點一次歸零。同方案的人會同步看到。顏色含「多黃」的都算在「多黃」（無黃管方案多黃除外）；同一人的血清黃（無黃管方案多黃）和小兒免疫各併成一支，其他試管不併管。<br>拉完今日報到名單後，勾「劃掉模式」再點流水號，就能把本來已有黃管、不用多抽的人劃掉（不算進支數，匯出 Excel 也會列出）；再點一次取消。</p>
+      </div>
     </div>
   </section>
 
@@ -484,6 +495,10 @@ window.onerror = function (m) {
   <div class="dialog">
     <div id="sStep1">
       <h2 id="sTitle">進入今日場次</h2>
+      <div class="hidden" id="sJoinedBox">
+        <label class="f">今天加入的場次（點一下切換）</label>
+        <div class="planlist" id="sJoined"></div>
+      </div>
       <label class="f" for="sStaff">輸入人員</label>
       <input type="text" id="sStaff" placeholder="您的名字" autocomplete="off">
       <label class="f" for="sPass">今日場次密碼</label>
@@ -1472,6 +1487,8 @@ const canAccess = id => {
   const u = unlocked()[id];
   return !!u && u.h === p.passHash && u.day === today();
 };
+/** 這台裝置今天輸入過密碼、而且密碼還有效的場次 */
+const joinedPlans = () => { const u = unlocked(); return todayPlans().filter(p => u[p.id] && u[p.id].h === p.passHash && u[p.id].day === today()); };
 const accessiblePlans = () => reference.plans.filter(p => canAccess(p.id));
 
 // 資料庫讀好了沒：還在讀的時候開始視窗就先打開，可以先輸入名字和密碼，按「進入」時再等它
@@ -1489,6 +1506,9 @@ function planBtns(list, counts) {
 }
 function renderStart() {
   const admin = isAdmin(), open = loaded ? reference.plans.filter(p => !p.passHash) : [];
+  const joined = joinedPlans();
+  $("#sJoinedBox").classList.toggle("hidden", !joined.some(p => p.id !== currentPlan));
+  $("#sJoined").innerHTML = joined.map(p => `<button type="button" class="planbtn ${p.id === currentPlan ? "sel" : ""}" data-plan="${esc(p.id)}"><span>${esc(p.name)}</span><small>${p.id === currentPlan ? "目前" : ""}</small></button>`).join("");
   $("#sOpenBox").classList.toggle("hidden", admin || !open.length);
   $("#sOpen").innerHTML = planBtns(open);
   $("#sAdminBox").classList.toggle("hidden", !admin);
@@ -1818,7 +1838,9 @@ async function poll(force) {
   polling = true; clearTimeout(pollTimer);
   let lost = false;
   try {
+    const pd = currentPlan + "|" + curSid();
     const j = await Backend.call("getState", force ? "" : version, currentPlan, curSid(), isAdmin());
+    if (pd !== currentPlan + "|" + curSid()) { polling = false; pollAgain = false; return poll(true); }   // 等待時換了場次：這份名單不要用，重讀
     $("#dot").className = pendingRows.size ? "dot busy" : "dot on";
     if (j.refVersion !== undefined && refVersion !== null && j.refVersion !== refVersion) { refVersion = j.refVersion; await loadRef(true); }
     else if (j.refVersion !== undefined) refVersion = j.refVersion;
@@ -2240,12 +2262,15 @@ function foundCount(serial, ck, n) {
 }
 /** 劃掉 = 已有黃管、不用多抽（記成 count = -1，同場的人會同步看到） */
 let skipMode = false;
-const isSkip = (serial, ck) => { const c = checks.get(serial + "|" + ck); return !!c && Number(c.count) < 0; };
-const tubeNeed = t => {
-  const skipped = t.serials.filter(x => isSkip(x.serial, t.key));
+const isSkip = (serial, ck, m = checks) => { const c = m.get(serial + "|" + ck); return !!c && Number(c.count) < 0; };
+const tubeNeed = (t, m = checks) => {
+  const skipped = t.serials.filter(x => isSkip(x.serial, t.key, m));
   return { skipped, need: t.total - skipped.reduce((a, x) => a + x.n, 0) };
 };
 function renderTubes() {
+  const many = joinedPlans().length > 1;
+  $("#mergeBtn").classList.toggle("hidden", !many);
+  if (!many) showMerge(false);
   const s = engine.summary(rows), only = $("#tubeUnchecked").checked;
   let totalN = 0, doneN = 0;
   const html = s.tubes.map(t => {
@@ -2302,6 +2327,48 @@ $("#tubeAllBtn").onclick = () => {
   openTubes.clear(); if (!allOpen) keys.forEach(k => openTubes.add(k));
   renderTubes();
 };
+
+// ---------- 合併今天所有場次的試管
+function showMerge(on) { $("#mergeBox").classList.toggle("hidden", !on); $("#tubeSingle").classList.toggle("hidden", on); }
+/** 每一場各用自己方案的規則算試管、各自扣掉劃掉的人，再依顏色加總。
+ *  list = [{ plan, rows, checks: Map }]，回傳 [{ color, need, skipped, per: [{name, n}], types: [{type, count}] }] */
+function mergeTubes(list) {
+  const out = new Map();
+  for (const { plan, rows: rs, checks: m } of list) {
+    for (const t of Engine.create(reference, plan.id).summary(rs).tubes) {
+      if (!out.has(t.key)) out.set(t.key, { color: t.color, need: 0, skipped: 0, per: [], types: new Map() });
+      const g = out.get(t.key), { skipped, need } = tubeNeed(t, m);
+      g.need += need; g.skipped += skipped.length; g.per.push({ name: plan.name, n: need });
+      for (const y of t.types) g.types.set(y.type, (g.types.get(y.type) || 0) + y.count);
+    }
+  }
+  return [...out.values()].map(g => Object.assign(g, { types: [...g.types].map(([type, count]) => ({ type, count })) }));
+}
+async function loadMerge() {
+  const plans = joinedPlans();
+  showMerge(true);
+  $("#mergeReload").disabled = true; $("#mergeTime").textContent = "讀取中…"; $("#mergeList").innerHTML = "";
+  try {
+    // 目前這一場用畫面上已同步的資料（包含剛輸入、還在存的）；其他場次向伺服器讀，同時送出
+    const list = await Promise.all(plans.map(async plan => {
+      const sid = planSid(plan.id);
+      if (plan.id === currentPlan && curSid() === sid && version && !cachedView) return { plan, rows: rows.slice(), checks: new Map(checks) };
+      const j = await Backend.call("getState", "", plan.id, sid, false);
+      return { plan, rows: j.rows.map(r => Object.assign({}, r, { serial: Number(r.serial) })).sort((a, b) => a.serial - b.serial), checks: new Map(j.checks.map(c => [c.serial + "|" + c.color, c])) };
+    }));
+    const tubes = mergeTubes(list), anySkip = tubes.some(g => g.skipped);
+    $("#mergeTime").textContent = hhmm(Date.now()) + " 的資料";
+    $("#mergeList").innerHTML = `<div class="tprog"><b style="font-size:18px">共 ${tubes.reduce((a, g) => a + g.need, 0)} 支</b><div class="muted" style="font-size:13px">合併 ${list.length} 場：${list.map(x => `${esc(x.plan.name)}（${x.rows.length} 筆）`).join("、")}</div></div>`
+      + (tubes.map(g => `<div class="tg"><div class="tghead" style="cursor:default"><span class="tgname">${esc(g.color)}</span><span class="tgcnt">${g.need} 支${g.skipped ? `<small class="muted">（劃掉 ${g.skipped}）</small>` : ""}</span></div><div class="tgbody"><div class="types"><div>${g.per.map(p => `${esc(p.name)} <b>${p.n}</b>`).join(" ＋ ")}</div><div class="muted">${g.types.map(y => `${esc(y.type || "未設定種類")} × ${y.count}`).join("、")}</div></div></div></div>`).join("") || `<p class="muted">這幾場目前都沒有需要額外試管的項目</p>`)
+      + `<p class="muted" style="margin-bottom:0">只合併這台裝置今天輸入過密碼的場次。其他人有新增或劃掉時，按「重新整理」更新。${anySkip ? "<br>試管種類的數量包含已劃掉的人，總支數已經扣掉。" : ""}</p>`;
+  } catch (e) {
+    $("#mergeTime").textContent = "";
+    $("#mergeList").innerHTML = `<p class="warn">讀取失敗，沒有顯示合併數字：${esc(e.message)}<br>請按「重新整理」再試一次。</p>`;
+  }
+  $("#mergeReload").disabled = false;
+}
+$("#mergeBtn").onclick = $("#mergeReload").onclick = loadMerge;
+$("#mergeBack").onclick = () => showMerge(false);
 
 // ---------- 超音波
 let sonoPart = "";   // 只看哪個部位（空白 = 全部）
@@ -2409,6 +2476,7 @@ function buildWorkbook() {
     { name: "超音波", rows: sono, widths: [14, 8, 8, 8, 8, 8, 8, 10] },
   ]);
 }
+const exported = n => alertBox(`已匯出 ${n} 筆。\n\n如果 Excel 打不開，請等 1～2 分鐘再試，先不要改檔名。`);
 $("#exportBtn").onclick = async () => {
   if (notSynced()) return;
   const blob = buildWorkbook();
@@ -2416,7 +2484,7 @@ $("#exportBtn").onclick = async () => {
   const pn = planName().replace(/[^\p{L}\p{N} _.-]/gu, "").trim() || "名單";
   const name = `巡檢名單_${pn}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.xlsx`;
   if (downloads) {
-    try { await downloads.save({ filename: name, data: blob }); toast(`已匯出 ${rows.length} 筆`); }
+    try { await downloads.save({ filename: name, data: blob }); exported(rows.length); }
     catch (e) { if (e && e.code !== "declined") alertBox("匯出失敗：" + (e.message || e.code)); }
     return;
   }
@@ -2430,7 +2498,7 @@ $("#exportBtn").onclick = async () => {
     let file = null;
     try { const f = new File([blob], name, { type: blob.type }); if (navigator.canShare && navigator.canShare({ files: [f] })) file = f; } catch (e) {}
     if (file) {
-      try { await navigator.share({ files: [file] }); toast(`已匯出 ${n} 筆`); return; }
+      try { await navigator.share({ files: [file] }); exported(n); return; }
       catch (e) { if (e && e.name === "AbortError") { if (!inApp) $("#dlFallback").classList.remove("hidden"); return; } }   // 自己關掉選單；其他錯誤改用下載
     }
   }
@@ -2446,7 +2514,7 @@ $("#exportBtn").onclick = async () => {
   }
   $("#dlFallback").classList.remove("hidden");
   a.click();
-  toast(`已匯出 ${n} 筆`);
+  exported(n);
 };
 
 // ---------- 資料庫（單項、套組、費用、試管種類）
