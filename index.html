@@ -498,6 +498,7 @@ window.onerror = function (m) {
       <div class="hidden" id="sJoinedBox">
         <label class="f">今天加入的場次（點一下切換）</label>
         <div class="planlist" id="sJoined"></div>
+        <p class="muted hidden" id="sJoinedHint" style="margin:4px 0 0;font-size:13px">目前只加入一場。在下面輸入另一場的密碼，之後就能在這裡切換。</p>
       </div>
       <label class="f" for="sStaff">輸入人員</label>
       <input type="text" id="sStaff" placeholder="您的名字" autocomplete="off">
@@ -1487,8 +1488,11 @@ const canAccess = id => {
   const u = unlocked()[id];
   return !!u && u.h === p.passHash && u.day === today();
 };
-/** 這台裝置今天輸入過密碼、而且密碼還有效的場次 */
-const joinedPlans = () => { const u = unlocked(); return todayPlans().filter(p => u[p.id] && u[p.id].h === p.passHash && u[p.id].day === today()); };
+/** 這台裝置今天進過、而且現在還能進的場次：輸入密碼進入的、管理者從清單點進去的、不用密碼的都算；不包含以前的舊場次 */
+const entered = () => { try { return JSON.parse(store.get("entered", "{}")) || {}; } catch (e) { return {}; } };
+function markEntered(id) { const m = {}, d = today(); for (const [k, v] of Object.entries(entered())) if (v === d) m[k] = v; m[id] = d; store.set("entered", JSON.stringify(m)); }
+const joinedPlans = () => { const u = unlocked(), m = entered(), d = today();
+  return reference.plans.filter(p => canAccess(p.id) && (!p.passHash || planDay(p) === d) && (p.id === currentPlan || m[p.id] === d || (p.passHash && u[p.id] && u[p.id].h === p.passHash && u[p.id].day === d))); };
 const accessiblePlans = () => reference.plans.filter(p => canAccess(p.id));
 
 // 資料庫讀好了沒：還在讀的時候開始視窗就先打開，可以先輸入名字和密碼，按「進入」時再等它
@@ -1507,7 +1511,8 @@ function planBtns(list, counts) {
 function renderStart() {
   const admin = isAdmin(), open = loaded ? reference.plans.filter(p => !p.passHash) : [];
   const joined = joinedPlans();
-  $("#sJoinedBox").classList.toggle("hidden", !joined.some(p => p.id !== currentPlan));
+  $("#sJoinedBox").classList.toggle("hidden", !joined.length);
+  $("#sJoinedHint").classList.toggle("hidden", joined.some(p => p.id !== currentPlan));
   $("#sJoined").innerHTML = joined.map(p => `<button type="button" class="planbtn ${p.id === currentPlan ? "sel" : ""}" data-plan="${esc(p.id)}"><span>${esc(p.name)}</span><small>${p.id === currentPlan ? "目前" : ""}</small></button>`).join("");
   $("#sOpenBox").classList.toggle("hidden", admin || !open.length);
   $("#sOpen").innerHTML = planBtns(open);
@@ -1539,6 +1544,7 @@ function enterPlan(id) {
   if (feeDirty.size && id !== currentPlan) { toast("費用分頁還有未儲存的變更，請先儲存或放棄"); return; }
   store.set("staff", $("#sStaff").value.trim());
   $("#startModal").classList.add("hidden");
+  markEntered(id);
   switchPlan(id);
   poll(true);
   toast("已進入「" + planName() + "」");
@@ -2360,7 +2366,7 @@ async function loadMerge() {
     $("#mergeTime").textContent = hhmm(Date.now()) + " 的資料";
     $("#mergeList").innerHTML = `<div class="tprog"><b style="font-size:18px">共 ${tubes.reduce((a, g) => a + g.need, 0)} 支</b><div class="muted" style="font-size:13px">合併 ${list.length} 場：${list.map(x => `${esc(x.plan.name)}（${x.rows.length} 筆）`).join("、")}</div></div>`
       + (tubes.map(g => `<div class="tg"><div class="tghead" style="cursor:default"><span class="tgname">${esc(g.color)}</span><span class="tgcnt">${g.need} 支${g.skipped ? `<small class="muted">（劃掉 ${g.skipped}）</small>` : ""}</span></div><div class="tgbody"><div class="types"><div>${g.per.map(p => `${esc(p.name)} <b>${p.n}</b>`).join(" ＋ ")}</div><div class="muted">${g.types.map(y => `${esc(y.type || "未設定種類")} × ${y.count}`).join("、")}</div></div></div></div>`).join("") || `<p class="muted">這幾場目前都沒有需要額外試管的項目</p>`)
-      + `<p class="muted" style="margin-bottom:0">只合併這台裝置今天輸入過密碼的場次。其他人有新增或劃掉時，按「重新整理」更新。${anySkip ? "<br>試管種類的數量包含已劃掉的人，總支數已經扣掉。" : ""}</p>`;
+      + `<p class="muted" style="margin-bottom:0">只合併這台裝置今天進過的場次。其他人有新增或劃掉時，按「重新整理」更新。${anySkip ? "<br>試管種類的數量包含已劃掉的人，總支數已經扣掉。" : ""}</p>`;
   } catch (e) {
     $("#mergeTime").textContent = "";
     $("#mergeList").innerHTML = `<p class="warn">讀取失敗，沒有顯示合併數字：${esc(e.message)}<br>請按「重新整理」再試一次。</p>`;
